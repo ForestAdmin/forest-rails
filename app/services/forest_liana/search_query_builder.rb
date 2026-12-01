@@ -49,14 +49,10 @@ module ForestLiana
       )
       # Parsed apart: a related record hidden by its own scope reads as empty in the caller's
       # filter, while the collection's scope keeps its meaning.
-      scope_filter = ForestLiana::ScopeManager.get_scope(@collection.name, @user)
-      [[caller_filter, @user], [scope_filter, nil]].each do |filter, user|
-        next if filter.blank?
-
-        filters_parser = FiltersParser.new(filter, @records, @params[:timezone], nil, user: user)
-        @records = filters_parser.apply_filters
-        @filter_joins |= filters_parser.joins
+      if caller_filter.present?
+        apply_filters_parser(FiltersParser.new(caller_filter, @records, @params[:timezone], nil, user: @user))
       end
+      apply_filters_parser(ForestLiana::ScopeManager.scope_filters_parser(@records, @user, @collection.name, @params[:timezone]))
 
       if @search
         # A smart-field `search:` lambda can read anything — by construction, its reach is outside
@@ -255,7 +251,7 @@ module ForestLiana
           bound = unless conditions.empty?
             root_model.sanitize_sql_array([
               conditions.join(' OR '),
-              search_value_for_string: "%#{@search.downcase}%",
+              search_value_for_string: search_pattern,
               search_value_for_uuid: @search.to_s
             ])
           end
@@ -334,10 +330,21 @@ module ForestLiana
     def association_search_condition table_name, column_name, association = nil
       column = "LOWER(#{format_column_name(table_name, column_name)})"
       column = RelatedRecordScopes.read_column(association, table_name, column, @user, @params[:timezone])
-      "#{column} LIKE #{ActiveRecord::Base.connection.quote("%#{@search.downcase}%")}"
+      "#{column} LIKE #{ActiveRecord::Base.connection.quote(search_pattern)}"
     end
 
     private
+
+    def search_pattern
+      "%#{@search.downcase}%"
+    end
+
+    def apply_filters_parser(parser)
+      return unless parser
+
+      @records = parser.apply_filters
+      @filter_joins |= parser.joins
+    end
 
     def text_type?(type_sym)
       [:string, :text, :citext].include? type_sym

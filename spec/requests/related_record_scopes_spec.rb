@@ -93,6 +93,24 @@ describe 'Related records outside their collection scope', type: :request do
       expect(list(filters: owner_name('equal', 'Michel'))).to eq(['Lemon Tree'])
     end
 
+    it 'compares a numeric field as its type in a filter' do
+      ids = JSON.generate({ field: 'owner:id', operator: 'in', value: "#{robert.id},#{michel.id}" })
+
+      expect(list(filters: ids)).to eq(['Lemon Tree'])
+    end
+
+    it 'reads it as served when its scope does not apply to related records' do
+      allow(ForestLiana::ScopeManager).to receive(:fetch_scopes).and_return({
+        'scopes' => {
+          'User' => { 'aggregator' => 'and', 'conditions' => [{ 'field' => 'name', 'operator' => 'equal', 'value' => 'Michel' }] }
+        },
+        'related_record_scopes' => [],
+        'team' => { 'id' => '1', 'name' => 'Operations' }
+      })
+
+      expect(list(filters: owner_name('equal', 'Robert'))).to eq(['Ginger Tree'])
+    end
+
     it 'counts it as empty in a filter' do
       get '/forest/Tree/count', params: { filters: owner_name('equal', 'Robert'), timezone: 'Europe/Paris' }, headers: headers
 
@@ -120,6 +138,19 @@ describe 'Related records outside their collection scope', type: :request do
 
     it 'matches it as empty in a chart filter' do
       expect(chart(type: 'Value', filter: owner_name('equal', 'Robert'))['countCurrent']).to eq(0)
+      expect(chart(type: 'Value', filter: owner_name('equal', 'Michel'))['countCurrent']).to eq(1)
+    end
+
+    it 'matches it as empty in a line chart filter' do
+      values = chart(type: 'Line', groupByFieldName: 'created_at', timeRange: 'Week',
+                     filter: owner_name('equal', 'Robert'))
+
+      expect(values.sum { |point| point['values']['value'] }).to eq(0)
+    end
+
+    it 'counts every record in a chart sent an empty filter' do
+      expect(chart(type: 'Value', filter: '[]')['countCurrent']).to eq(2)
+      expect(chart(type: 'Value', filter: 'null')['countCurrent']).to eq(2)
     end
 
     it 'leaves its rows out of a chart grouped on it' do

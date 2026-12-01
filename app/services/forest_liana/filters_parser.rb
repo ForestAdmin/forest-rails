@@ -115,7 +115,7 @@ module ForestLiana
       if @operator_date_parser.is_date_operator?(operator)
         field_schema = SchemaUtils.find_column_schema_by_name(ForestLiana.name_for(@resource), field_name)
         condition = @operator_date_parser.get_date_filter(operator, value, field_schema)
-        return "#{parse_field_name(field_name)} #{condition}"
+        return condition_on(field_name) { |field| "#{field} #{condition}" }
       end
 
       association_field, current_resource = get_association_field_and_resource(field_name)
@@ -127,20 +127,26 @@ module ForestLiana
       end
 
       case_insensitive = operator == 'i_contains'
-      parsed_field = parse_field_name(field_name, case_insensitive)
 
       # NOTICE: the UI sends a null equality filter as a JSON null; `= NULL` and
       #         `!= NULL` never match anything in SQL.
       if null_value
-        return "#{parsed_field} IS NULL" if operator == 'equal'
-        return "#{parsed_field} IS NOT NULL" if operator == 'not_equal'
+        return condition_on(field_name) { |field| "#{field} IS NULL" } if operator == 'equal'
+        return condition_on(field_name) { |field| "#{field} IS NOT NULL" } if operator == 'not_equal'
       end
 
-      parsed_operator = parse_operator(operator)
-      parsed_value = parse_value(operator, value)
-      field_and_operator = "#{parsed_field} #{parsed_operator}"
+      condition_on(field_name, case_insensitive) do |field|
+        sanitize_condition("#{field} #{parse_operator(operator)}", operator, parse_value(operator, value))
+      end
+    end
 
-      sanitize_condition(field_and_operator, operator, parsed_value)
+    # The condition the block builds on +field+'s SQL. A related record its collection's scope
+    # hides meets it as an empty field would, as it is served. The test sits beside the comparison
+    # rather than around the column, so the column keeps its type: SQLite would drop it.
+    def condition_on(field, insensitive = false)
+      condition = yield parse_field_name(field, insensitive)
+      visible = related_visible_condition(field)
+      visible ? "CASE WHEN #{visible} THEN #{condition} ELSE #{yield 'NULL'} END" : condition
     end
 
     def parse_aggregation_operator(aggregator_operator)
@@ -204,8 +210,7 @@ module ForestLiana
 
     def parse_field_name(field, insensitive = false)
       if is_belongs_to(field)
-        association = @resource.reflect_on_association(field.split(':').first.to_sym)
-        current_resource = association&.klass
+        current_resource = @resource.reflect_on_association(field.split(':').first.to_sym)&.klass
         raise ForestLiana::Errors::HTTP422Error.new("Field '#{field}' not found") unless current_resource
 
         get_association_name_for_condition(field)
@@ -223,8 +228,14 @@ module ForestLiana
         raise ForestLiana::Errors::HTTP422Error.new("Field '#{field}' not found")
       end
 
-      column = insensitive ? "LOWER(#{quoted_table_name}.#{quoted_field_name})" : "#{quoted_table_name}.#{quoted_field_name}"
-      association ? RelatedRecordScopes.read_column(association, quoted_table_name, column, @user, @timezone) : column
+      insensitive ? "LOWER(#{quoted_table_name}.#{quoted_field_name})" : "#{quoted_table_name}.#{quoted_field_name}"
+    end
+
+    def related_visible_condition(field)
+      return unless is_belongs_to(field)
+
+      association = @resource.reflect_on_association(field.split(':').first.to_sym)
+      RelatedRecordScopes.visible_condition(association, association.klass.table_name, @user, @timezone)
     end
 
     def is_belongs_to(field)
@@ -248,6 +259,8 @@ module ForestLiana
     #         - The condition's operator has to be elligible for a previous interval.
     #         - There can't be two previous interval condition.
     def get_previous_interval_condition
+      return if @filters.blank?
+
       current_previous_interval = nil
       # NOTICE: Leaf condition at root
       unless @filters['aggregator']
@@ -307,7 +320,7 @@ module ForestLiana
         field_schema
       )
 
-      "#{parse_field_name(condition['field'])} #{parsed_condition}"
+      condition_on(condition['field']) { |field| "#{field} #{parsed_condition}" }
     end
 
     def raise_unknown_operator_error(operator)
@@ -363,10 +376,8 @@ module ForestLiana
         condition_value = prepare_value_for_operator(operator, ActiveRecord::Base.connection.quote(parsed_value))
         "#{field_and_operator} #{condition_value}"
       else
-        # The value is quoted on its own: the field can hold a scope's subquery, whose literals
-        # may contain a `?`.
-        condition_value = prepare_value_for_operator(operator, ActiveRecord::Base.sanitize_sql(['?', parsed_value]))
-        "#{field_and_operator} #{condition_value}"
+        condition_value = prepare_value_for_operator(operator, '?')
+        ActiveRecord::Base.sanitize_sql(["#{field_and_operator} #{condition_value}", parsed_value])
       end
     end
   end

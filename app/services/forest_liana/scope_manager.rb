@@ -5,11 +5,15 @@ module ForestLiana
     SEGMENT_UNION_SEPARATOR = '/*MULTI-SEGMENTS-QUERIES-UNION*/ UNION '
 
     def self.apply_scopes_on_records(records, user, collection_name, timezone, request_context_variables = nil)
+      parser = scope_filters_parser(records, user, collection_name, timezone, request_context_variables)
+      parser ? parser.apply_filters : records
+    end
+
+    # The parser of the collection's scope on +records+, for a caller that also reads its joins,
+    # or nil when the collection has no scope.
+    def self.scope_filters_parser(records, user, collection_name, timezone, request_context_variables = nil)
       scope_filters = get_scope(collection_name, user, request_context_variables)
-
-      return records if scope_filters.blank?
-
-      FiltersParser.new(scope_filters, records, timezone).apply_filters
+      FiltersParser.new(scope_filters, records, timezone) if scope_filters.present?
     end
 
     def self.append_scope_for_user(existing_filter, user, collection_name, request_context_variables = nil)

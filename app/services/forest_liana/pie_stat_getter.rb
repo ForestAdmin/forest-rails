@@ -11,14 +11,14 @@ module ForestLiana
         resource = filter_parser_for(resource).apply_filters
 
         # A row whose related record is hidden is left out rather than grouped as empty.
-        [@params[:groupByFieldName], @params[:aggregateFieldName]].grep(/:/).each do |field|
-          association = @resource.reflect_on_association(field.split(':').first.to_sym)
+        if @params[:groupByFieldName].include?(':')
+          association = @resource.reflect_on_association(@params[:groupByFieldName].split(':').first.to_sym)
           table = association&.table_name
           visible = RelatedRecordScopes.visible_condition(association, table, @user, @params[:timezone])
-          next unless visible
-
-          key = "#{table}.#{ActiveRecord::Base.connection.quote_column_name(Array(association.klass.primary_key).first)}"
-          resource = resource.where("#{visible} OR #{key} IS NULL")
+          if visible
+            key = "#{table}.#{ActiveRecord::Base.connection.quote_column_name(Array(association.klass.primary_key).first)}"
+            resource = resource.where("#{visible} OR #{key} IS NULL")
+          end
         end
 
         aggregation_type = @params[:aggregator].downcase
