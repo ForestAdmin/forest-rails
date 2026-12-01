@@ -4,8 +4,8 @@ module ForestLiana
     @@scope_cache_expiration_delta = 300
     SEGMENT_UNION_SEPARATOR = '/*MULTI-SEGMENTS-QUERIES-UNION*/ UNION '
 
-    def self.apply_scopes_on_records(records, user, collection_name, timezone)
-      scope_filters = get_scope(collection_name, user)
+    def self.apply_scopes_on_records(records, user, collection_name, timezone, request_context_variables = nil)
+      scope_filters = get_scope(collection_name, user, request_context_variables)
 
       return records if scope_filters.blank?
 

@@ -23,10 +23,14 @@ module ForestLiana
       filter['field'].is_a?(String) ? [filter['field']] : []
     end
 
-    def initialize(filters, resource, timezone, params = nil)
+    # +user+ is given for a caller's filter only: a related record its collection's scope hides
+    # then reads as empty. A scope's own filter is parsed without it and keeps its meaning.
+    def initialize(filters, resource, timezone, params = nil, user: nil)
       @filters = filters
       @params = params
       @resource = resource
+      @timezone = timezone
+      @user = user
       @operator_date_parser = OperatorDateIntervalParser.new(timezone)
       @joins = []
     end
@@ -200,7 +204,8 @@ module ForestLiana
 
     def parse_field_name(field, insensitive = false)
       if is_belongs_to(field)
-        current_resource = @resource.reflect_on_association(field.split(':').first.to_sym)&.klass
+        association = @resource.reflect_on_association(field.split(':').first.to_sym)
+        current_resource = association&.klass
         raise ForestLiana::Errors::HTTP422Error.new("Field '#{field}' not found") unless current_resource
 
         get_association_name_for_condition(field)
@@ -218,7 +223,8 @@ module ForestLiana
         raise ForestLiana::Errors::HTTP422Error.new("Field '#{field}' not found")
       end
 
-      insensitive ? "LOWER(#{quoted_table_name}.#{quoted_field_name})" : "#{quoted_table_name}.#{quoted_field_name}"
+      column = insensitive ? "LOWER(#{quoted_table_name}.#{quoted_field_name})" : "#{quoted_table_name}.#{quoted_field_name}"
+      association ? RelatedRecordScopes.read_column(association, quoted_table_name, column, @user, @timezone) : column
     end
 
     def is_belongs_to(field)
@@ -357,8 +363,10 @@ module ForestLiana
         condition_value = prepare_value_for_operator(operator, ActiveRecord::Base.connection.quote(parsed_value))
         "#{field_and_operator} #{condition_value}"
       else
-        condition_value = prepare_value_for_operator(operator, '?')
-        ActiveRecord::Base.sanitize_sql(["#{field_and_operator} #{condition_value}", parsed_value])
+        # The value is quoted on its own: the field can hold a scope's subquery, whose literals
+        # may contain a `?`.
+        condition_value = prepare_value_for_operator(operator, ActiveRecord::Base.sanitize_sql(['?', parsed_value]))
+        "#{field_and_operator} #{condition_value}"
       end
     end
   end

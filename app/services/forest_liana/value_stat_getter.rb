@@ -6,11 +6,10 @@ module ForestLiana
       return if @params[:aggregator].blank?
       resource = optimize_record_loading(@resource, get_resource)
 
-      filters = ForestLiana::ScopeManager.append_scope_for_user(@params[:filter], @user, @resource.name, @params['contextVariables'])
+      filter_parser = filter_parser_for(resource)
+      resource = filter_parser.apply_filters
 
-      unless filters.blank?
-        filter_parser = FiltersParser.new(filters, resource, @params[:timezone], @params)
-        resource = filter_parser.apply_filters
+      if @params[:filter].present?
         raw_previous_interval = filter_parser.get_previous_interval_condition
 
         if raw_previous_interval

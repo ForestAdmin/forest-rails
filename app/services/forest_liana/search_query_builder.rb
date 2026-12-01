@@ -47,12 +47,15 @@ module ForestLiana
         filter_paths: FiltersParser.field_paths(caller_filter),
         search_paths: @search_field_paths.select { |path| path.include?(':') },
       )
-      filters = ForestLiana::ScopeManager.append_scope(caller_filter, @user, @collection.name)
+      # Parsed apart: a related record hidden by its own scope reads as empty in the caller's
+      # filter, while the collection's scope keeps its meaning.
+      scope_filter = ForestLiana::ScopeManager.get_scope(@collection.name, @user)
+      [[caller_filter, @user], [scope_filter, nil]].each do |filter, user|
+        next if filter.blank?
 
-      unless filters.blank?
-        filters_parser = FiltersParser.new(filters, @records, @params[:timezone])
+        filters_parser = FiltersParser.new(filter, @records, @params[:timezone], nil, user: user)
         @records = filters_parser.apply_filters
-        @filter_joins = filters_parser.joins
+        @filter_joins |= filters_parser.joins
       end
 
       if @search
@@ -132,7 +135,8 @@ module ForestLiana
 
       if @search
         conditions = []
-        # Kept apart from +conditions+: a tag name can itself contain a colon (":search_value...
+        # Kept apart from +conditions+, with the related-field conditions: a tag name, like a value
+        # in a related scope's subquery, can itself contain a colon (":search_value...
         # is exactly that shape), and the final `where(sql, binds)` call scans the WHOLE string
         # for a `:word` pattern to substitute — one living inside this subquery's own already-quoted
         # SQL text would either raise "missing value for :whatever" or, worse, silently swallow a
@@ -205,8 +209,8 @@ module ForestLiana
                   if !(column.respond_to?(:array) && column.array) && text_type?(column.type) && !malformed_uuid_search?
                     if @collection.search_fields.nil? || (association_search &&
                       association_search.include?(column.name))
-                      push_condition(conditions, association_search_condition(resource.table_name,
-                        column.name), "#{association}:#{column.name}")
+                      push_condition(tag_conditions, association_search_condition(resource.table_name,
+                        column.name, resource), "#{association}:#{column.name}")
                     end
                   end
                 end
@@ -234,8 +238,8 @@ module ForestLiana
                 resource.klass.columns.each do |column|
                   if !(column.respond_to?(:array) && column.array) && text_type?(column.type) && !malformed_uuid_search?
                     if association_search.include?(column.name)
-                      push_condition(conditions, association_search_condition(resource.table_name,
-                        column.name), "#{association}:#{column.name}")
+                      push_condition(tag_conditions, association_search_condition(resource.table_name,
+                        column.name, resource), "#{association}:#{column.name}")
                     end
                   end
                 end
@@ -310,9 +314,9 @@ module ForestLiana
           .find {|a| a.name == ref.to_sym }
 
         referenced_table = association ? association_table_name(association.name) : ref
+        column = ForestLiana::AdapterHelper.format_column_name(referenced_table, field)
 
-        ForestLiana::AdapterHelper
-          .format_column_name(referenced_table, field)
+        RelatedRecordScopes.read_column(association, referenced_table, column, @user, @params[:timezone])
       else
         param
       end
@@ -326,9 +330,11 @@ module ForestLiana
       assert_can_read_query_fields(user, root_model, sort_paths: @sort_field_paths || [])
     end
 
-    def association_search_condition table_name, column_name
-      column_name = format_column_name(table_name, column_name)
-      "LOWER(#{column_name}) LIKE :search_value_for_string"
+    # Built whole, value included, since the column can hold a scope's subquery: see search_param.
+    def association_search_condition table_name, column_name, association = nil
+      column = "LOWER(#{format_column_name(table_name, column_name)})"
+      column = RelatedRecordScopes.read_column(association, table_name, column, @user, @params[:timezone])
+      "#{column} LIKE #{ActiveRecord::Base.connection.quote("%#{@search.downcase}%")}"
     end
 
     private

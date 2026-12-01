@@ -21,6 +21,33 @@ module ForestLiana
       records
     end
 
+    # The SQL reading +column+ of the to-one record +association+ joins under +table+: null when
+    # its collection's scope hides it, as it is served, so a filter, sort or search compares what
+    # the user sees.
+    def self.read_column(association, table, column, user, timezone)
+      visible = visible_condition(association, table, user, timezone)
+      visible ? "CASE WHEN #{visible} THEN #{column} END" : column
+    end
+
+    # Whether the record +association+ joins under +table+ is one its collection's scope shows, or
+    # nil when that scope does not apply to related records. Has-many records are never hidden.
+    def self.visible_condition(association, table, user, timezone)
+      return if user.nil? || association.nil? || association.collection? || association.polymorphic?
+
+      klass = association.klass
+      name = ForestLiana.name_for(klass)
+      return unless ScopeManager.applies_to_related_records?(name, user)
+
+      in_scope = ScopeManager.apply_scopes_on_records(klass.unscoped, user, name, timezone)
+      # A scope going through a relation eager loads it, which would select every column.
+      joined = in_scope.eager_load_values + in_scope.includes_values
+      in_scope = in_scope.except(:eager_load, :includes, :preload).left_outer_joins(joined) if joined.any?
+      keys = Array(klass.primary_key)
+      columns = keys.map { |key| "#{table}.#{klass.connection.quote_column_name(key)}" }
+
+      "(#{columns.join(', ')}) IN (#{in_scope.select(*keys.map { |key| klass.arel_table[key] }).to_sql})"
+    end
+
     # The validated list the serializer walks: a relation whose model cannot be resolved is left out.
     # A polymorphic relation is kept whenever one of its targets may be flagged: each target class
     # is checked on its own once the records are loaded.
