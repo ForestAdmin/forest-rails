@@ -160,6 +160,11 @@ describe 'Related records outside their collection scope', type: :request do
         .to match_array([{ 'key' => 'Michel', 'value' => 1 }, { 'key' => nil, 'value' => 1 }])
     end
 
+    it 'leaves its rows out of a chart counting it' do
+      expect(chart(type: 'Pie', groupByFieldName: 'name', aggregateFieldName: 'owner:id'))
+        .to eq([{ 'key' => 'Lemon Tree', 'value' => 1 }])
+    end
+
     def scope_users(condition)
       allow(ForestLiana::ScopeManager).to receive(:fetch_scopes).and_return({
         'scopes' => { 'User' => { 'aggregator' => 'or', 'conditions' => [condition] } },
