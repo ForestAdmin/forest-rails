@@ -33,6 +33,8 @@ module ForestLiana
     # record is visible are joined as a derived table instead. It is keyed on the root table alone:
     # a count keeps the join but not the eager load that brings the related table in.
     def self.sort_column(association, column, user, timezone)
+      return [nil, column] if association.nil? || association.polymorphic?
+
       visible = visible_condition(association, association.klass.table_name, user, timezone)
       return [nil, column] unless visible
 
