@@ -22,16 +22,52 @@ module ForestLiana
     end
 
     # The SQL reading +column+ of the to-one record +association+ joins under +table+: null when
-    # its collection's scope hides it, as it is served, so a filter, sort or search compares what
-    # the user sees.
+    # its collection's scope hides it, as it is served, so a search compares what the user sees.
     def self.read_column(association, table, column, user, timezone)
       visible = visible_condition(association, table, user, timezone)
       visible ? "CASE WHEN #{visible} THEN #{column} END" : column
     end
 
+    # The same for a sort, as the join it needs, or nil, and the column. MySQL refuses a subquery
+    # in the ORDER BY of a DISTINCT list, which a has-many join makes, so the records whose related
+    # record is visible are joined as a derived table instead. It is keyed on the root table alone:
+    # a count keeps the join but not the eager load that brings the related table in.
+    def self.sort_column(association, column, user, timezone)
+      visible = visible_condition(association, association.klass.table_name, user, timezone)
+      return [nil, column] unless visible
+
+      model = association.active_record
+      connection = model.connection
+      root_keys = Array(model.primary_key)
+      shown = model.unscoped.joins(association.name).where(visible).distinct
+        .select(*root_keys.map { |key| model.arel_table[key] })
+      derived = connection.quote_table_name("forest_visible_#{association.name}")
+      root = connection.quote_table_name(model.table_name)
+      keys = root_keys.map { |key| connection.quote_column_name(key) }
+      on = keys.map { |key| "#{derived}.#{key} = #{root}.#{key}" }.join(' AND ')
+      # An Arel node, not a string: Rails reads a string join's text for the tables it joins, and
+      # would rename the eager-loaded related table this subquery names.
+      join = Arel::Nodes::OuterJoin.new(
+        Arel::Nodes::TableAlias.new(Arel::Nodes::Grouping.new(Arel.sql(shown.to_sql)), Arel.sql(derived)),
+        Arel::Nodes::On.new(Arel.sql(on))
+      )
+
+      [join, "CASE WHEN #{derived}.#{keys.first} IS NOT NULL THEN #{column} END"]
+    end
+
     # Whether the record +association+ joins under +table+ is one its collection's scope shows, or
     # nil when that scope does not apply to related records. Has-many records are never hidden.
     def self.visible_condition(association, table, user, timezone)
+      visible = visible_keys(association, user, timezone)
+      return unless visible
+
+      keys = Array(association.klass.primary_key)
+      columns = keys.map { |key| "#{table}.#{association.klass.connection.quote_column_name(key)}" }
+      "(#{columns.join(', ')}) IN (#{visible.to_sql})"
+    end
+
+    # The primary keys of the records the scope of +association+'s collection shows, or nil.
+    def self.visible_keys(association, user, timezone)
       return if user.nil? || association.nil? || association.collection? || association.polymorphic?
 
       klass = association.klass
@@ -42,10 +78,7 @@ module ForestLiana
       # A scope going through a relation eager loads it, which would select every column.
       joined = in_scope.eager_load_values + in_scope.includes_values
       in_scope = in_scope.except(:eager_load, :includes, :preload).left_outer_joins(joined) if joined.any?
-      keys = Array(klass.primary_key)
-      columns = keys.map { |key| "#{table}.#{klass.connection.quote_column_name(key)}" }
-
-      "(#{columns.join(', ')}) IN (#{in_scope.select(*keys.map { |key| klass.arel_table[key] }).to_sql})"
+      in_scope.select(*Array(klass.primary_key).map { |key| klass.arel_table[key] })
     end
 
     # The validated list the serializer walks: a relation whose model cannot be resolved is left out.
@@ -106,6 +139,6 @@ module ForestLiana
       end
     end
 
-    private_class_method :flagged_associations, :redact_association, :redact_targets
+    private_class_method :visible_keys, :flagged_associations, :redact_association, :redact_targets
   end
 end

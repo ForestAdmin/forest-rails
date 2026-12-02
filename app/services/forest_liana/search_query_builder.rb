@@ -312,7 +312,9 @@ module ForestLiana
         referenced_table = association ? association_table_name(association.name) : ref
         column = ForestLiana::AdapterHelper.format_column_name(referenced_table, field)
 
-        RelatedRecordScopes.read_column(association, referenced_table, column, @user, @params[:timezone])
+        join, column = RelatedRecordScopes.sort_column(association, column, @user, @params[:timezone])
+        @records = @records.joins(join) if join
+        column
       else
         param
       end
