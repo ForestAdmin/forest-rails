@@ -332,7 +332,7 @@ module ForestLiana
     def association_search_condition table_name, column_name, association = nil
       column = "LOWER(#{format_column_name(table_name, column_name)})"
       column = RelatedRecordScopes.read_column(association, table_name, column, @user, @params[:timezone])
-      "#{column} LIKE #{ActiveRecord::Base.connection.quote(search_pattern)}"
+      "#{column} LIKE #{@resource.connection.quote(search_pattern)}"
     end
 
     private
