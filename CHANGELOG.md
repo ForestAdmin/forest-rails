@@ -1,3 +1,10 @@
+## [9.23.1](https://github.com/ForestAdmin/forest-rails/compare/v9.23.0...v9.23.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **scopes:** read related records outside their scope as empty in filters, sorts and charts ([#854](https://github.com/ForestAdmin/forest-rails/issues/854)) ([ba61e93](https://github.com/ForestAdmin/forest-rails/commit/ba61e933456e051fbea819caaeec9191c48a8532))
+
 # [9.23.0](https://github.com/ForestAdmin/forest-rails/compare/v9.22.20...v9.23.0) (2026-11-26)
 
 

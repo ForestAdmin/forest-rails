@@ -1,3 +1,3 @@
 module ForestLiana
-  VERSION = "9.23.0"
+  VERSION = "9.23.1"
 end
