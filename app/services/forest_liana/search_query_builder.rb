@@ -47,13 +47,12 @@ module ForestLiana
         filter_paths: FiltersParser.field_paths(caller_filter),
         search_paths: @search_field_paths.select { |path| path.include?(':') },
       )
-      filters = ForestLiana::ScopeManager.append_scope(caller_filter, @user, @collection.name)
-
-      unless filters.blank?
-        filters_parser = FiltersParser.new(filters, @records, @params[:timezone])
-        @records = filters_parser.apply_filters
-        @filter_joins = filters_parser.joins
+      # Parsed apart: a related record hidden by its own scope reads as empty in the caller's
+      # filter, while the collection's scope keeps its meaning.
+      if caller_filter.present?
+        apply_filters_parser(FiltersParser.new(caller_filter, @records, @params[:timezone], nil, user: @user))
       end
+      apply_filters_parser(ForestLiana::ScopeManager.scope_filters_parser(@records, @user, @collection.name, @params[:timezone]))
 
       if @search
         # A smart-field `search:` lambda can read anything — by construction, its reach is outside
@@ -132,7 +131,8 @@ module ForestLiana
 
       if @search
         conditions = []
-        # Kept apart from +conditions+: a tag name can itself contain a colon (":search_value...
+        # Kept apart from +conditions+, with the related-field conditions: a tag name, like a value
+        # in a related scope's subquery, can itself contain a colon (":search_value...
         # is exactly that shape), and the final `where(sql, binds)` call scans the WHOLE string
         # for a `:word` pattern to substitute — one living inside this subquery's own already-quoted
         # SQL text would either raise "missing value for :whatever" or, worse, silently swallow a
@@ -140,6 +140,7 @@ module ForestLiana
         tag_conditions = []
 
         @resource.columns.each_with_index do |column, index|
+          pushed = conditions.length
           @fields_searched << column.name if text_type?(column.type) || column.type == :uuid
           column_name = format_column_name(@resource.table_name, column.name)
           if (@collection.search_fields && !@collection.search_fields.include?(column.name))
@@ -166,6 +167,13 @@ module ForestLiana
           elsif !(column.respond_to?(:array) && column.array) && text_type?(column.type) && !malformed_uuid_search?
             push_condition(conditions, "LOWER(#{column_name}) LIKE :search_value_for_string", column.name)
           end
+
+          # A relation's foreign key matches only a related record its collection's scope shows, as
+          # the relation is served: bound here, since the scope's subquery joins tag_conditions.
+          next if conditions.length == pushed
+
+          visible = RelatedRecordScopes.foreign_key_condition(@resource, column.name, @user, @params[:timezone])
+          tag_conditions << "(#{visible} AND #{bind_search(conditions.pop)})" if visible
         end
 
         # ActsAsTaggable
@@ -201,15 +209,17 @@ module ForestLiana
             if @includes.include? association.to_sym
               resource = @resource.reflect_on_association(association.to_sym)
               unless (SchemaUtils.polymorphic?(resource))
+                column_conditions = []
                 resource.klass.columns.each do |column|
                   if !(column.respond_to?(:array) && column.array) && text_type?(column.type) && !malformed_uuid_search?
                     if @collection.search_fields.nil? || (association_search &&
                       association_search.include?(column.name))
-                      push_condition(conditions, association_search_condition(resource.table_name,
+                      push_condition(column_conditions, association_search_condition(resource.table_name,
                         column.name), "#{association}:#{column.name}")
                     end
                   end
                 end
+                tag_conditions << visible_search(resource, column_conditions) unless column_conditions.empty?
               end
             end
           end
@@ -234,7 +244,7 @@ module ForestLiana
                 resource.klass.columns.each do |column|
                   if !(column.respond_to?(:array) && column.array) && text_type?(column.type) && !malformed_uuid_search?
                     if association_search.include?(column.name)
-                      push_condition(conditions, association_search_condition(resource.table_name,
+                      push_condition(tag_conditions, association_search_condition(resource.table_name,
                         column.name), "#{association}:#{column.name}")
                     end
                   end
@@ -248,13 +258,7 @@ module ForestLiana
           # The two arrays never share a `where` call: substituting binds into +conditions+ here,
           # before joining in +tag_conditions+, is what keeps a tag name's own colon out of the
           # bind-scanning pass below — by the time they're joined, there's nothing left to scan for.
-          bound = unless conditions.empty?
-            root_model.sanitize_sql_array([
-              conditions.join(' OR '),
-              search_value_for_string: "%#{@search.downcase}%",
-              search_value_for_uuid: @search.to_s
-            ])
-          end
+          bound = bind_search(conditions.join(' OR ')) unless conditions.empty?
 
           @records = @resource.where([bound, *tag_conditions].compact.join(' OR '))
         end
@@ -291,6 +295,9 @@ module ForestLiana
           field = detect_reference(field)
           if field.index('.').nil?
             column = ForestLiana::AdapterHelper.format_column_name(@resource.table_name, field)
+            association = RelatedRecordScopes.foreign_key_association(@resource, field)
+            join, column = RelatedRecordScopes.sort_column(association, nil, column, @user, @params[:timezone], foreign_key: field)
+            @records = @records.joins(join) if join
           else
             column = field
           end
@@ -310,9 +317,11 @@ module ForestLiana
           .find {|a| a.name == ref.to_sym }
 
         referenced_table = association ? association_table_name(association.name) : ref
+        column = ForestLiana::AdapterHelper.format_column_name(referenced_table, field)
 
-        ForestLiana::AdapterHelper
-          .format_column_name(referenced_table, field)
+        join, column = RelatedRecordScopes.sort_column(association, referenced_table, column, @user, @params[:timezone])
+        @records = @records.joins(join) if join
+        column
       else
         param
       end
@@ -326,12 +335,35 @@ module ForestLiana
       assert_can_read_query_fields(user, root_model, sort_paths: @sort_field_paths || [])
     end
 
+    # Built whole, value included, since it joins conditions holding a scope's subquery: see search_param.
     def association_search_condition table_name, column_name
-      column_name = format_column_name(table_name, column_name)
-      "LOWER(#{column_name}) LIKE :search_value_for_string"
+      "LOWER(#{format_column_name(table_name, column_name)}) LIKE #{@resource.connection.quote(search_pattern)}"
+    end
+
+    # The search on a to-one relation's columns matches only a related record its collection's
+    # scope shows, as it is served: one test for all its columns.
+    def visible_search(association, column_conditions)
+      any = "(#{column_conditions.join(' OR ')})"
+      visible = RelatedRecordScopes.visible_condition(association, association.table_name, @user, @params[:timezone])
+      visible ? "(#{visible} AND #{any})" : any
     end
 
     private
+
+    def search_pattern
+      "%#{@search.downcase}%"
+    end
+
+    def bind_search(condition)
+      root_model.sanitize_sql_array([condition, search_value_for_string: search_pattern, search_value_for_uuid: @search.to_s])
+    end
+
+    def apply_filters_parser(parser)
+      return unless parser
+
+      @records = parser.apply_filters
+      @filter_joins |= parser.joins
+    end
 
     def text_type?(type_sym)
       [:string, :text, :citext].include? type_sym

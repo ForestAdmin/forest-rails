@@ -8,8 +8,8 @@ module ForestLiana
 
     before do
       allow(ForestLiana::ScopeManager)
-        .to receive(:append_scope)
-        .and_return(nil)
+        .to receive(:fetch_scopes)
+        .and_return({ 'scopes' => {}, 'team' => { 'id' => '1', 'name' => 'Operations' } })
       allow(ForestLiana)
         .to receive(:schema_for_resource)
         .and_return(ForestLiana::Model::Collection.new(name: 'Tree', fields: []))
@@ -757,15 +757,15 @@ module ForestLiana
       end
 
       # The path guard reads `ScopeManager.inject_context_variables(@params[:filters], @user)`
-      # once and hands that same object on to `append_scope`/`FiltersParser` — proving the tree
+      # once and hands that same object on to `FiltersParser` — proving the tree
       # FiltersParser applies is identical to the one the guard read, not a second, independent
       # parse of the same query string that could drift from it.
       it 'hands FiltersParser exactly what it authorized, byte for byte' do
         expected_tree = ForestLiana::ScopeManager.inject_context_variables(params[:filters], user)
         received_tree = nil
-        allow(FiltersParser).to receive(:new).and_wrap_original do |original, filters, *rest|
+        allow(FiltersParser).to receive(:new).and_wrap_original do |original, filters, *rest, **options|
           received_tree = filters
-          original.call(filters, *rest)
+          original.call(filters, *rest, **options)
         end
 
         builder.perform(Tree.all)

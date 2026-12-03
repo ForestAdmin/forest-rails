@@ -23,10 +23,14 @@ module ForestLiana
       filter['field'].is_a?(String) ? [filter['field']] : []
     end
 
-    def initialize(filters, resource, timezone, params = nil)
+    # +user+ is given for a caller's filter only: a related record its collection's scope hides
+    # then reads as empty. A scope's own filter is parsed without it and keeps its meaning.
+    def initialize(filters, resource, timezone, params = nil, user: nil)
       @filters = filters
       @params = params
       @resource = resource
+      @timezone = timezone
+      @user = user
       @operator_date_parser = OperatorDateIntervalParser.new(timezone)
       @joins = []
     end
@@ -111,7 +115,7 @@ module ForestLiana
       if @operator_date_parser.is_date_operator?(operator)
         field_schema = SchemaUtils.find_column_schema_by_name(ForestLiana.name_for(@resource), field_name)
         condition = @operator_date_parser.get_date_filter(operator, value, field_schema)
-        return "#{parse_field_name(field_name)} #{condition}"
+        return condition_on(field_name) { |field| "#{field} #{condition}" }
       end
 
       association_field, current_resource = get_association_field_and_resource(field_name)
@@ -123,20 +127,26 @@ module ForestLiana
       end
 
       case_insensitive = operator == 'i_contains'
-      parsed_field = parse_field_name(field_name, case_insensitive)
 
       # NOTICE: the UI sends a null equality filter as a JSON null; `= NULL` and
       #         `!= NULL` never match anything in SQL.
       if null_value
-        return "#{parsed_field} IS NULL" if operator == 'equal'
-        return "#{parsed_field} IS NOT NULL" if operator == 'not_equal'
+        return condition_on(field_name) { |field| "#{field} IS NULL" } if operator == 'equal'
+        return condition_on(field_name) { |field| "#{field} IS NOT NULL" } if operator == 'not_equal'
       end
 
-      parsed_operator = parse_operator(operator)
-      parsed_value = parse_value(operator, value)
-      field_and_operator = "#{parsed_field} #{parsed_operator}"
+      condition_on(field_name, case_insensitive) do |field|
+        sanitize_condition("#{field} #{parse_operator(operator)}", operator, parse_value(operator, value))
+      end
+    end
 
-      sanitize_condition(field_and_operator, operator, parsed_value)
+    # The condition the block builds on +field+'s SQL. A related record its collection's scope
+    # hides meets it as an empty field would, as it is served. The test sits beside the comparison
+    # rather than around the column, so the column keeps its type: SQLite would drop it.
+    def condition_on(field, insensitive = false)
+      condition = yield parse_field_name(field, insensitive)
+      visible = related_visible_condition(field)
+      visible ? "CASE WHEN #{visible} THEN #{condition} ELSE #{yield 'NULL'} END" : condition
     end
 
     def parse_aggregation_operator(aggregator_operator)
@@ -221,6 +231,22 @@ module ForestLiana
       insensitive ? "LOWER(#{quoted_table_name}.#{quoted_field_name})" : "#{quoted_table_name}.#{quoted_field_name}"
     end
 
+    # A root column that is a relation's foreign key reads as that relation is served.
+    def related_visible_condition(field)
+      key = is_belongs_to(field) ? [:relation, field.split(':').first] : [:column, field]
+      # Built once per relation: each condition on it would otherwise rebuild the scope's subquery.
+      @visible_conditions ||= {}
+      return @visible_conditions[key] if @visible_conditions.key?(key)
+
+      @visible_conditions[key] =
+        if is_belongs_to(field)
+          association = @resource.reflect_on_association(key.last.to_sym)
+          RelatedRecordScopes.visible_condition(association, association.klass.table_name, @user, @timezone)
+        else
+          RelatedRecordScopes.foreign_key_condition(@resource, field, @user, @timezone)
+        end
+    end
+
     def is_belongs_to(field)
       field.include?(':')
     end
@@ -242,6 +268,8 @@ module ForestLiana
     #         - The condition's operator has to be elligible for a previous interval.
     #         - There can't be two previous interval condition.
     def get_previous_interval_condition
+      return if @filters.blank?
+
       current_previous_interval = nil
       # NOTICE: Leaf condition at root
       unless @filters['aggregator']
@@ -301,7 +329,7 @@ module ForestLiana
         field_schema
       )
 
-      "#{parse_field_name(condition['field'])} #{parsed_condition}"
+      condition_on(condition['field']) { |field| "#{field} #{parsed_condition}" }
     end
 
     def raise_unknown_operator_error(operator)

@@ -8,10 +8,26 @@ module ForestLiana
         timezone_offset = @params[:timezone].to_i
         resource = optimize_record_loading(@resource, get_resource)
 
-        filters = ForestLiana::ScopeManager.append_scope_for_user(@params[:filter], @user, @resource.name, @params['contextVariables'])
+        resource = filter_parser_for(resource).apply_filters
 
-        unless filters.blank?
-          resource = FiltersParser.new(filters, resource, @params[:timezone], @params).apply_filters
+        # A row whose related record is hidden is left out rather than grouped as empty.
+        [@params[:groupByFieldName], @params[:aggregateFieldName]].grep(/:/).each do |field|
+          association = @resource.reflect_on_association(field.split(':').first.to_sym)
+          table = association&.table_name
+          visible = RelatedRecordScopes.visible_condition(association, table, @user, @params[:timezone])
+          next unless visible
+
+          connection = association.klass.connection
+          key = "#{connection.quote_table_name(table)}.#{connection.quote_column_name(Array(association.klass.primary_key).first)}"
+          resource = resource.where("#{visible} OR #{key} IS NULL")
+        end
+        # The same for a relation's foreign key, read on the root table.
+        [@params[:groupByFieldName], @params[:aggregateFieldName]].compact.grep_v(/:/).each do |field|
+          visible = RelatedRecordScopes.foreign_key_condition(@resource, field, @user, @params[:timezone])
+          next unless visible
+
+          key = "#{@resource.quoted_table_name}.#{@resource.connection.quote_column_name(field)}"
+          resource = resource.where("#{visible} OR #{key} IS NULL")
         end
 
         aggregation_type = @params[:aggregator].downcase

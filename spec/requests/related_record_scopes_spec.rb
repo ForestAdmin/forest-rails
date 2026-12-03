@@ -17,7 +17,10 @@ describe 'Related records outside their collection scope', type: :request do
     })
   end
 
-  after { [Tree, User, Island].each(&:delete_all) }
+  after do
+    ActiveRecord::Base.connection.execute('DELETE FROM trees_users')
+    [Tree, User, Island].each(&:delete_all)
+  end
 
   token = JWT.encode({ id: 38, email: 'michael.kelso@that70.show', first_name: 'Michael',
                        last_name: 'Kelso', team: 'Operations', rendering_id: 16,
@@ -69,5 +72,212 @@ describe 'Related records outside their collection scope', type: :request do
 
     expect(response.status).to eq(200)
     expect(JSON.parse(response.body)['data']['relationships']['owner']['data']).to eq({ 'type' => 'User', 'id' => michel.id.to_s })
+  end
+
+  describe 'reading a related field of a record outside its scope' do
+    let(:auth_headers) { headers }
+    def list(params)
+      get '/forest/Tree', params: { fields: { 'Tree' => 'id,name' }, page: { 'number' => '1', 'size' => '10' },
+                                    searchExtended: '0', timezone: 'Europe/Paris' }.merge(params), headers: auth_headers
+      expect(response.status).to eq(200), response.body
+      JSON.parse(response.body)['data'].map { |tree| tree['attributes']['name'] }
+    end
+
+    def owner_name(operator, value = nil)
+      JSON.generate({ field: 'owner:name', operator: operator, value: value })
+    end
+
+    it 'matches it as empty in a filter' do
+      expect(list(filters: owner_name('equal', 'Robert'))).to eq([])
+      expect(list(filters: owner_name('blank'))).to eq(['Ginger Tree'])
+      expect(list(filters: owner_name('equal', 'Michel'))).to eq(['Lemon Tree'])
+    end
+
+    it 'compares a numeric field as its type in a filter' do
+      ids = JSON.generate({ field: 'owner:id', operator: 'in', value: "#{robert.id},#{michel.id}" })
+
+      expect(list(filters: ids)).to eq(['Lemon Tree'])
+    end
+
+    it 'reads it as served when its scope does not apply to related records' do
+      allow(ForestLiana::ScopeManager).to receive(:fetch_scopes).and_return({
+        'scopes' => {
+          'User' => { 'aggregator' => 'and', 'conditions' => [{ 'field' => 'name', 'operator' => 'equal', 'value' => 'Michel' }] }
+        },
+        'related_record_scopes' => [],
+        'team' => { 'id' => '1', 'name' => 'Operations' }
+      })
+
+      expect(list(filters: owner_name('equal', 'Robert'))).to eq(['Ginger Tree'])
+    end
+
+    it 'counts it as empty in a filter' do
+      get '/forest/Tree/count', params: { filters: owner_name('equal', 'Robert'), timezone: 'Europe/Paris' }, headers: headers
+
+      expect(JSON.parse(response.body)).to eq({ 'count' => 0 })
+    end
+
+    it 'sorts it with the empty values' do
+      Tree.create!(name: 'Plum Tree', island: island, cutter: michel)
+
+      expect(list(sort: 'owner.name').first(2)).to match_array(['Ginger Tree', 'Plum Tree'])
+      expect(list(sort: '-owner.name').first).to eq('Lemon Tree')
+    end
+
+    it 'counts every record under a sort on it' do
+      get '/forest/Tree/count', params: { sort: '-owner.name', timezone: 'Europe/Paris' }, headers: headers
+
+      expect(response.status).to eq(200), response.body
+      expect(JSON.parse(response.body)).to eq({ 'count' => Tree.count })
+    end
+
+    it 'counts every record under a sort on an unknown relation' do
+      get '/forest/Tree/count', params: { sort: 'unknown.name', timezone: 'Europe/Paris' }, headers: headers
+
+      expect(response.status).to eq(200), response.body
+      expect(JSON.parse(response.body)).to eq({ 'count' => Tree.count })
+    end
+
+    def sql_of
+      statements = []
+      callback = ->(*, payload) { statements << payload[:sql] }
+      ActiveSupport::Notifications.subscribed(callback, 'sql.active_record') { yield }
+      statements.join("\n")
+    end
+
+    it 'builds its visibility test once per relation in a filter' do
+      expect(ForestLiana::RelatedRecordScopes).to receive(:visible_condition).once.and_call_original
+      filters = JSON.generate({ aggregator: 'or', conditions: [
+        { field: 'owner:name', operator: 'equal', value: 'Robert' },
+        { field: 'owner:name', operator: 'equal', value: 'Michel' }
+      ] })
+
+      expect(list(filters: filters)).to eq(['Lemon Tree'])
+    end
+
+    it 'reads the joined related column in a sort and a search' do
+      sort = sql_of { list(sort: 'owner.name') }
+      search = sql_of { list(search: 'Robert', searchExtended: '1') }
+
+      expect(sort).not_to include('forest_visible_')
+      expect(search).not_to include('END LIKE')
+    end
+
+    def owner_id(operator, value = nil)
+      JSON.generate({ field: 'owner_id', operator: operator, value: value })
+    end
+
+    it 'reads its foreign key as empty in a filter and a sort' do
+      Tree.create!(name: 'Plum Tree', island: island, cutter: michel)
+
+      expect(list(filters: owner_id('equal', robert.id))).to eq([])
+      expect(list(filters: owner_id('blank'))).to match_array(['Ginger Tree', 'Plum Tree'])
+      expect(list(filters: owner_id('equal', michel.id))).to eq(['Lemon Tree'])
+      expect(list(sort: 'owner_id').first(2)).to match_array(['Ginger Tree', 'Plum Tree'])
+      expect(list(sort: '-owner_id').first).to eq('Lemon Tree')
+    end
+
+    it 'reads its foreign key as stored when its scope does not apply to related records' do
+      allow(ForestLiana::ScopeManager).to receive(:fetch_scopes).and_return({
+        'scopes' => {
+          'User' => { 'aggregator' => 'and', 'conditions' => [{ 'field' => 'name', 'operator' => 'equal', 'value' => 'Michel' }] }
+        },
+        'related_record_scopes' => [],
+        'team' => { 'id' => '1', 'name' => 'Operations' }
+      })
+
+      expect(list(filters: owner_id('equal', robert.id))).to eq(['Ginger Tree'])
+    end
+
+    it 'matches a foreign key in a search only when its record is shown' do
+      allow(ForestLiana::RelatedRecordScopes).to receive(:foreign_key_condition).and_call_original
+      allow(ForestLiana::RelatedRecordScopes).to receive(:foreign_key_condition)
+        .with(anything, 'name', anything, anything).and_return("#{Tree.quoted_table_name}.id = #{lemon.id}")
+
+      expect(list(search: 'Tree')).to eq(['Lemon Tree'])
+      expect(list(search: "o'Tree")).to eq([])
+    end
+
+    it 'leaves its rows out of a chart grouped on its foreign key' do
+      expect(chart(type: 'Pie', groupByFieldName: 'owner_id')).to eq([{ 'key' => michel.id, 'value' => 1 }])
+    end
+
+    it 'never matches it in an extended search' do
+      expect(list(search: 'Robert', searchExtended: '1')).to eq([])
+      expect(list(search: 'Michel', searchExtended: '1')).to eq(['Lemon Tree'])
+    end
+
+    def chart(params)
+      post '/forest/stats/Tree', params: JSON.dump({ sourceCollectionName: 'Tree', aggregator: 'Count',
+                                                     timezone: 'Europe/Paris' }.merge(params)), headers: auth_headers
+      expect(response.status).to eq(200), response.body
+      JSON.parse(response.body)['data']['attributes']['value']
+    end
+
+    it 'matches it as empty in a chart filter' do
+      expect(chart(type: 'Value', filter: owner_name('equal', 'Robert'))['countCurrent']).to eq(0)
+      expect(chart(type: 'Value', filter: owner_name('equal', 'Michel'))['countCurrent']).to eq(1)
+    end
+
+    it 'matches it as empty in a line chart filter' do
+      values = chart(type: 'Line', groupByFieldName: 'created_at', timeRange: 'Week',
+                     filter: owner_name('equal', 'Robert'))
+
+      expect(values.sum { |point| point['values']['value'] }).to eq(0)
+    end
+
+    it 'counts every record in a chart sent an empty filter' do
+      expect(chart(type: 'Value', filter: '[]')['countCurrent']).to eq(2)
+      expect(chart(type: 'Value', filter: 'null')['countCurrent']).to eq(2)
+    end
+
+    it 'leaves its rows out of a chart grouped on it' do
+      Tree.create!(name: 'Plum Tree', island: island, cutter: michel)
+
+      expect(chart(type: 'Pie', groupByFieldName: 'owner:name'))
+        .to match_array([{ 'key' => 'Michel', 'value' => 1 }, { 'key' => nil, 'value' => 1 }])
+    end
+
+    it 'leaves its rows out of a chart counting it' do
+      expect(chart(type: 'Pie', groupByFieldName: 'name', aggregateFieldName: 'owner:id'))
+        .to eq([{ 'key' => 'Lemon Tree', 'value' => 1 }])
+    end
+
+    def scope_users(condition)
+      allow(ForestLiana::ScopeManager).to receive(:fetch_scopes).and_return({
+        'scopes' => { 'User' => { 'aggregator' => 'or', 'conditions' => [condition] } },
+        'related_record_scopes' => ['User'],
+        'team' => { 'id' => '1', 'name' => 'Operations' }
+      })
+    end
+
+    it 'applies a related scope that goes through a relation' do
+      michel.favourite_trees << lemon
+      scope_users({ 'field' => 'favourite_trees:name', 'operator' => 'equal', 'value' => 'Lemon Tree' })
+
+      expect(list(filters: owner_name('equal', 'Robert'))).to eq([])
+      expect(list(filters: owner_name('equal', 'Michel'))).to eq(['Lemon Tree'])
+    end
+
+    it 'applies a related scope whose value holds punctuation' do
+      scope_users({ 'field' => 'name', 'operator' => 'in', 'value' => ['Michel', 'who? :me'] })
+
+      expect(list(filters: owner_name('equal', 'Robert'))).to eq([])
+      expect(list(search: 'Robert', searchExtended: '1')).to eq([])
+      expect(list(search: 'Michel', searchExtended: '1')).to eq(['Lemon Tree'])
+    end
+
+    it 'keeps the meaning of a scope on the listed collection' do
+      allow(ForestLiana::ScopeManager).to receive(:fetch_scopes).and_return({
+        'scopes' => {
+          'User' => { 'aggregator' => 'and', 'conditions' => [{ 'field' => 'name', 'operator' => 'equal', 'value' => 'Michel' }] },
+          'Tree' => { 'aggregator' => 'and', 'conditions' => [{ 'field' => 'owner:name', 'operator' => 'equal', 'value' => 'Robert' }] }
+        },
+        'related_record_scopes' => ['User'],
+        'team' => { 'id' => '1', 'name' => 'Operations' }
+      })
+
+      expect(list({})).to eq(['Ginger Tree'])
+    end
   end
 end
