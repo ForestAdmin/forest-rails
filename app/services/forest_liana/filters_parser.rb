@@ -235,7 +235,12 @@ module ForestLiana
       return unless is_belongs_to(field)
 
       association = @resource.reflect_on_association(field.split(':').first.to_sym)
-      RelatedRecordScopes.visible_condition(association, association.klass.table_name, @user, @timezone)
+      # Built once per relation: each condition on it would otherwise rebuild the scope's subquery.
+      @visible_conditions ||= {}
+      return @visible_conditions[association.name] if @visible_conditions.key?(association.name)
+
+      @visible_conditions[association.name] =
+        RelatedRecordScopes.visible_condition(association, association.klass.table_name, @user, @timezone)
     end
 
     def is_belongs_to(field)

@@ -138,6 +138,31 @@ describe 'Related records outside their collection scope', type: :request do
       expect(JSON.parse(response.body)).to eq({ 'count' => Tree.count })
     end
 
+    def sql_of
+      statements = []
+      callback = ->(*, payload) { statements << payload[:sql] }
+      ActiveSupport::Notifications.subscribed(callback, 'sql.active_record') { yield }
+      statements.join("\n")
+    end
+
+    it 'builds its visibility test once per relation in a filter' do
+      expect(ForestLiana::RelatedRecordScopes).to receive(:visible_condition).once.and_call_original
+      filters = JSON.generate({ aggregator: 'or', conditions: [
+        { field: 'owner:name', operator: 'equal', value: 'Robert' },
+        { field: 'owner:name', operator: 'equal', value: 'Michel' }
+      ] })
+
+      expect(list(filters: filters)).to eq(['Lemon Tree'])
+    end
+
+    it 'reads the joined related column in a sort and a search' do
+      sort = sql_of { list(sort: 'owner.name') }
+      search = sql_of { list(search: 'Robert', searchExtended: '1') }
+
+      expect(sort).not_to include('forest_visible_')
+      expect(search).not_to include('END LIKE')
+    end
+
     it 'never matches it in an extended search' do
       expect(list(search: 'Robert', searchExtended: '1')).to eq([])
       expect(list(search: 'Michel', searchExtended: '1')).to eq(['Lemon Tree'])

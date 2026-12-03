@@ -29,17 +29,20 @@ module ForestLiana
     end
 
     # The same for a sort, as the join it needs, or nil, and the column. MySQL refuses a subquery
-    # in the ORDER BY of a DISTINCT list, which a has-many join makes, so the records whose related
-    # record is visible are joined as a derived table instead. It is keyed on the root table alone:
-    # a count keeps the join but not the eager load that brings the related table in.
-    def self.sort_column(association, column, user, timezone)
+    # in the ORDER BY of a DISTINCT list, which a has-many join makes, so there the records whose
+    # related record is visible are joined as a derived table instead. It is keyed on the root table
+    # alone: a count keeps the join but not the eager load that brings the related table in. The
+    # derived table reads the whole root table, so other databases read the joined column directly.
+    def self.sort_column(association, table, column, user, timezone)
       return [nil, column] if association.nil? || association.polymorphic?
+
+      model = association.active_record
+      connection = model.connection
+      return [nil, read_column(association, table, column, user, timezone)] unless connection.adapter_name.match?(/mysql|trilogy/i)
 
       visible = visible_condition(association, association.klass.table_name, user, timezone)
       return [nil, column] unless visible
 
-      model = association.active_record
-      connection = model.connection
       root_keys = Array(model.primary_key)
       shown = model.unscoped.joins(association.name).where(visible).distinct
         .select(*root_keys.map { |key| model.arel_table[key] })
