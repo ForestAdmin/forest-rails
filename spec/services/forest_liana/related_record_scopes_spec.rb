@@ -38,6 +38,16 @@ module ForestLiana
       expect(condition).to start_with("(#{User.connection.quote_table_name('references')}.")
     end
 
+    it 'reads a foreign key that is also the primary key as stored' do
+      stub_const('SharedKeyTree', Class.new(ActiveRecord::Base) do
+        self.table_name = 'trees'
+        belongs_to :twin, class_name: 'User', foreign_key: :id, optional: true
+      end)
+
+      expect(RelatedRecordScopes.foreign_key_condition(SharedKeyTree, 'id', user, 'Europe/Paris')).to be_nil
+      expect(RelatedRecordScopes.foreign_key_condition(Tree, 'owner_id', user, 'Europe/Paris')).not_to be_nil
+    end
+
     describe 'list' do
       let(:getter) do
         ResourcesGetter.new(Tree, { page: { size: 10, number: 1 }, sort: 'id', fields: { 'Tree' => 'id,name,owner', 'owner' => 'name' } }, user)

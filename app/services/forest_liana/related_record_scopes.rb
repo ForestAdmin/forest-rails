@@ -82,8 +82,11 @@ module ForestLiana
       "(#{columns.join(', ')}) IN (#{visible.to_sql})"
     end
 
-    # The to-one relation of +model+ whose foreign key is the root column +column+, or nil.
+    # The to-one relation of +model+ whose foreign key is the root column +column+, or nil. A key
+    # that is also the model's primary key identifies the root record itself, so it stays as stored.
     def self.foreign_key_association(model, column)
+      return if Array(model.primary_key).map(&:to_s).include?(column.to_s)
+
       SchemaUtils.belongs_to_associations(model).find do |association|
         !association.polymorphic? && association.foreign_key.to_s == column.to_s &&
           Array(association.klass.primary_key).one? &&
