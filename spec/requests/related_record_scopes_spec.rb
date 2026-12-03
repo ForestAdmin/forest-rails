@@ -131,6 +131,13 @@ describe 'Related records outside their collection scope', type: :request do
       expect(JSON.parse(response.body)).to eq({ 'count' => Tree.count })
     end
 
+    it 'counts every record under a sort on an unknown relation' do
+      get '/forest/Tree/count', params: { sort: 'unknown.name', timezone: 'Europe/Paris' }, headers: headers
+
+      expect(response.status).to eq(200), response.body
+      expect(JSON.parse(response.body)).to eq({ 'count' => Tree.count })
+    end
+
     it 'never matches it in an extended search' do
       expect(list(search: 'Robert', searchExtended: '1')).to eq([])
       expect(list(search: 'Michel', searchExtended: '1')).to eq(['Lemon Tree'])
