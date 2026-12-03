@@ -231,16 +231,20 @@ module ForestLiana
       insensitive ? "LOWER(#{quoted_table_name}.#{quoted_field_name})" : "#{quoted_table_name}.#{quoted_field_name}"
     end
 
+    # A root column that is a relation's foreign key reads as that relation is served.
     def related_visible_condition(field)
-      return unless is_belongs_to(field)
-
-      association = @resource.reflect_on_association(field.split(':').first.to_sym)
+      key = is_belongs_to(field) ? [:relation, field.split(':').first] : [:column, field]
       # Built once per relation: each condition on it would otherwise rebuild the scope's subquery.
       @visible_conditions ||= {}
-      return @visible_conditions[association.name] if @visible_conditions.key?(association.name)
+      return @visible_conditions[key] if @visible_conditions.key?(key)
 
-      @visible_conditions[association.name] =
-        RelatedRecordScopes.visible_condition(association, association.klass.table_name, @user, @timezone)
+      @visible_conditions[key] =
+        if is_belongs_to(field)
+          association = @resource.reflect_on_association(key.last.to_sym)
+          RelatedRecordScopes.visible_condition(association, association.klass.table_name, @user, @timezone)
+        else
+          RelatedRecordScopes.foreign_key_condition(@resource, field, @user, @timezone)
+        end
     end
 
     def is_belongs_to(field)

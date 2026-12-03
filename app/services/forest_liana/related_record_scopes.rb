@@ -33,12 +33,19 @@ module ForestLiana
     # related record is visible are joined as a derived table instead. It is keyed on the root table
     # alone: a count keeps the join but not the eager load that brings the related table in. The
     # derived table reads the whole root table, so other databases read the joined column directly.
-    def self.sort_column(association, table, column, user, timezone)
+    # With +foreign_key+, the column sorted is that foreign key on the root table, read as the
+    # relation is served.
+    def self.sort_column(association, table, column, user, timezone, foreign_key: nil)
       return [nil, column] if association.nil? || association.polymorphic?
 
       model = association.active_record
       connection = model.connection
-      return [nil, read_column(association, table, column, user, timezone)] unless connection.adapter_name.match?(/mysql|trilogy/i)
+      unless connection.adapter_name.match?(/mysql|trilogy/i)
+        return [nil, read_column(association, table, column, user, timezone)] unless foreign_key
+
+        visible = foreign_key_condition(model, foreign_key, user, timezone)
+        return [nil, visible ? "CASE WHEN #{visible} THEN #{column} END" : column]
+      end
 
       visible = visible_condition(association, association.klass.table_name, user, timezone)
       return [nil, column] unless visible
@@ -69,6 +76,26 @@ module ForestLiana
       keys = Array(association.klass.primary_key)
       columns = keys.map { |key| "#{table}.#{association.klass.connection.quote_column_name(key)}" }
       "(#{columns.join(', ')}) IN (#{visible.to_sql})"
+    end
+
+    # The to-one relation of +model+ whose foreign key is the root column +column+, or nil.
+    def self.foreign_key_association(model, column)
+      SchemaUtils.belongs_to_associations(model).find do |association|
+        !association.polymorphic? && association.foreign_key.to_s == column.to_s &&
+          Array(association.klass.primary_key).one? &&
+          association.association_primary_key.to_s == association.klass.primary_key.to_s
+      end
+    end
+
+    # Whether the record the root column +column+ points at is one its collection's scope shows, or
+    # nil when +column+ is no such foreign key or that scope does not apply to related records. The
+    # foreign key then reads as empty for a hidden record, as the relation is served.
+    def self.foreign_key_condition(model, column, user, timezone)
+      association = foreign_key_association(model, column)
+      visible = association && visible_keys(association, user, timezone)
+      return unless visible
+
+      "#{model.quoted_table_name}.#{model.connection.quote_column_name(column)} IN (#{visible.to_sql})"
     end
 
     # The primary keys of the records the scope of +association+'s collection shows, or nil.

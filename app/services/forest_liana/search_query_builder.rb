@@ -140,6 +140,7 @@ module ForestLiana
         tag_conditions = []
 
         @resource.columns.each_with_index do |column, index|
+          pushed = conditions.length
           @fields_searched << column.name if text_type?(column.type) || column.type == :uuid
           column_name = format_column_name(@resource.table_name, column.name)
           if (@collection.search_fields && !@collection.search_fields.include?(column.name))
@@ -166,6 +167,13 @@ module ForestLiana
           elsif !(column.respond_to?(:array) && column.array) && text_type?(column.type) && !malformed_uuid_search?
             push_condition(conditions, "LOWER(#{column_name}) LIKE :search_value_for_string", column.name)
           end
+
+          # A relation's foreign key matches only a related record its collection's scope shows, as
+          # the relation is served: bound here, since the scope's subquery joins tag_conditions.
+          next if conditions.length == pushed
+
+          visible = RelatedRecordScopes.foreign_key_condition(@resource, column.name, @user, @params[:timezone])
+          tag_conditions << "(#{visible} AND #{bind_search(conditions.pop)})" if visible
         end
 
         # ActsAsTaggable
@@ -250,13 +258,7 @@ module ForestLiana
           # The two arrays never share a `where` call: substituting binds into +conditions+ here,
           # before joining in +tag_conditions+, is what keeps a tag name's own colon out of the
           # bind-scanning pass below — by the time they're joined, there's nothing left to scan for.
-          bound = unless conditions.empty?
-            root_model.sanitize_sql_array([
-              conditions.join(' OR '),
-              search_value_for_string: search_pattern,
-              search_value_for_uuid: @search.to_s
-            ])
-          end
+          bound = bind_search(conditions.join(' OR ')) unless conditions.empty?
 
           @records = @resource.where([bound, *tag_conditions].compact.join(' OR '))
         end
@@ -293,6 +295,9 @@ module ForestLiana
           field = detect_reference(field)
           if field.index('.').nil?
             column = ForestLiana::AdapterHelper.format_column_name(@resource.table_name, field)
+            association = RelatedRecordScopes.foreign_key_association(@resource, field)
+            join, column = RelatedRecordScopes.sort_column(association, nil, column, @user, @params[:timezone], foreign_key: field)
+            @records = @records.joins(join) if join
           else
             column = field
           end
@@ -347,6 +352,10 @@ module ForestLiana
 
     def search_pattern
       "%#{@search.downcase}%"
+    end
+
+    def bind_search(condition)
+      root_model.sanitize_sql_array([condition, search_value_for_string: search_pattern, search_value_for_uuid: @search.to_s])
     end
 
     def apply_filters_parser(parser)

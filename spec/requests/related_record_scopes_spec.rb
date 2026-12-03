@@ -163,6 +163,45 @@ describe 'Related records outside their collection scope', type: :request do
       expect(search).not_to include('END LIKE')
     end
 
+    def owner_id(operator, value = nil)
+      JSON.generate({ field: 'owner_id', operator: operator, value: value })
+    end
+
+    it 'reads its foreign key as empty in a filter and a sort' do
+      Tree.create!(name: 'Plum Tree', island: island, cutter: michel)
+
+      expect(list(filters: owner_id('equal', robert.id))).to eq([])
+      expect(list(filters: owner_id('blank'))).to match_array(['Ginger Tree', 'Plum Tree'])
+      expect(list(filters: owner_id('equal', michel.id))).to eq(['Lemon Tree'])
+      expect(list(sort: 'owner_id').first(2)).to match_array(['Ginger Tree', 'Plum Tree'])
+      expect(list(sort: '-owner_id').first).to eq('Lemon Tree')
+    end
+
+    it 'reads its foreign key as stored when its scope does not apply to related records' do
+      allow(ForestLiana::ScopeManager).to receive(:fetch_scopes).and_return({
+        'scopes' => {
+          'User' => { 'aggregator' => 'and', 'conditions' => [{ 'field' => 'name', 'operator' => 'equal', 'value' => 'Michel' }] }
+        },
+        'related_record_scopes' => [],
+        'team' => { 'id' => '1', 'name' => 'Operations' }
+      })
+
+      expect(list(filters: owner_id('equal', robert.id))).to eq(['Ginger Tree'])
+    end
+
+    it 'matches a foreign key in a search only when its record is shown' do
+      allow(ForestLiana::RelatedRecordScopes).to receive(:foreign_key_condition).and_call_original
+      allow(ForestLiana::RelatedRecordScopes).to receive(:foreign_key_condition)
+        .with(anything, 'name', anything, anything).and_return("#{Tree.quoted_table_name}.id = #{lemon.id}")
+
+      expect(list(search: 'Tree')).to eq(['Lemon Tree'])
+      expect(list(search: "o'Tree")).to eq([])
+    end
+
+    it 'leaves its rows out of a chart grouped on its foreign key' do
+      expect(chart(type: 'Pie', groupByFieldName: 'owner_id')).to eq([{ 'key' => michel.id, 'value' => 1 }])
+    end
+
     it 'never matches it in an extended search' do
       expect(list(search: 'Robert', searchExtended: '1')).to eq([])
       expect(list(search: 'Michel', searchExtended: '1')).to eq(['Lemon Tree'])

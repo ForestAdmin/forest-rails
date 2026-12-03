@@ -20,6 +20,14 @@ module ForestLiana
           key = "#{table}.#{ActiveRecord::Base.connection.quote_column_name(Array(association.klass.primary_key).first)}"
           resource = resource.where("#{visible} OR #{key} IS NULL")
         end
+        # The same for a relation's foreign key, read on the root table.
+        [@params[:groupByFieldName], @params[:aggregateFieldName]].compact.grep_v(/:/).each do |field|
+          visible = RelatedRecordScopes.foreign_key_condition(@resource, field, @user, @params[:timezone])
+          next unless visible
+
+          key = "#{@resource.quoted_table_name}.#{@resource.connection.quote_column_name(field)}"
+          resource = resource.where("#{visible} OR #{key} IS NULL")
+        end
 
         aggregation_type = @params[:aggregator].downcase
         aggregation_field = @params[:aggregateFieldName]
