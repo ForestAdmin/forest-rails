@@ -17,7 +17,8 @@ module ForestLiana
           visible = RelatedRecordScopes.visible_condition(association, table, @user, @params[:timezone])
           next unless visible
 
-          key = "#{table}.#{ActiveRecord::Base.connection.quote_column_name(Array(association.klass.primary_key).first)}"
+          connection = association.klass.connection
+          key = "#{connection.quote_table_name(table)}.#{connection.quote_column_name(Array(association.klass.primary_key).first)}"
           resource = resource.where("#{visible} OR #{key} IS NULL")
         end
         # The same for a relation's foreign key, read on the root table.

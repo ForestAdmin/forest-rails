@@ -32,6 +32,12 @@ module ForestLiana
       records.to_a.sort_by(&:id).map { |tree| [tree.id, tree.owner&.id] }
     end
 
+    it 'quotes the table a visibility test reads' do
+      condition = RelatedRecordScopes.visible_condition(Tree.reflect_on_association(:owner), 'references', user, 'Europe/Paris')
+
+      expect(condition).to start_with("(#{User.connection.quote_table_name('references')}.")
+    end
+
     describe 'list' do
       let(:getter) do
         ResourcesGetter.new(Tree, { page: { size: 10, number: 1 }, sort: 'id', fields: { 'Tree' => 'id,name,owner', 'owner' => 'name' } }, user)

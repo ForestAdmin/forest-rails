@@ -47,12 +47,15 @@ module ForestLiana
         return [nil, visible ? "CASE WHEN #{visible} THEN #{column} END" : column]
       end
 
-      visible = visible_condition(association, association.klass.table_name, user, timezone)
+      # A belongs_to is read on the root's own foreign key: a join would alias a self-referential
+      # table, and cannot take a scope that reads its owner.
+      keyed = foreign_key_association(model, association.foreign_key)&.name == association.name
+      visible = keyed ? key_condition(association, user, timezone) : visible_condition(association, association.klass.table_name, user, timezone)
       return [nil, column] unless visible
 
       root_keys = Array(model.primary_key)
-      shown = model.unscoped.joins(association.name).where(visible).distinct
-        .select(*root_keys.map { |key| model.arel_table[key] })
+      shown = keyed ? model.unscoped : model.unscoped.joins(association.name)
+      shown = shown.where(visible).distinct.select(*root_keys.map { |key| model.arel_table[key] })
       derived = connection.quote_table_name("forest_visible_#{association.name}")
       root = connection.quote_table_name(model.table_name)
       keys = root_keys.map { |key| connection.quote_column_name(key) }
@@ -74,7 +77,8 @@ module ForestLiana
       return unless visible
 
       keys = Array(association.klass.primary_key)
-      columns = keys.map { |key| "#{table}.#{association.klass.connection.quote_column_name(key)}" }
+      connection = association.klass.connection
+      columns = keys.map { |key| "#{connection.quote_table_name(table)}.#{connection.quote_column_name(key)}" }
       "(#{columns.join(', ')}) IN (#{visible.to_sql})"
     end
 
@@ -92,10 +96,16 @@ module ForestLiana
     # foreign key then reads as empty for a hidden record, as the relation is served.
     def self.foreign_key_condition(model, column, user, timezone)
       association = foreign_key_association(model, column)
-      visible = association && visible_keys(association, user, timezone)
+      association && key_condition(association, user, timezone)
+    end
+
+    # The same for a belongs_to +association+, read on the root's foreign key.
+    def self.key_condition(association, user, timezone)
+      visible = visible_keys(association, user, timezone)
       return unless visible
 
-      "#{model.quoted_table_name}.#{model.connection.quote_column_name(column)} IN (#{visible.to_sql})"
+      model = association.active_record
+      "#{model.quoted_table_name}.#{model.connection.quote_column_name(association.foreign_key)} IN (#{visible.to_sql})"
     end
 
     # The primary keys of the records the scope of +association+'s collection shows, or nil.
@@ -171,6 +181,6 @@ module ForestLiana
       end
     end
 
-    private_class_method :visible_keys, :flagged_associations, :redact_association, :redact_targets
+    private_class_method :visible_keys, :key_condition, :flagged_associations, :redact_association, :redact_targets
   end
 end
