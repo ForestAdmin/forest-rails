@@ -6,6 +6,7 @@ module ForestLiana
     def perform
       if @params[:groupByFieldName]
         timezone_offset = @params[:timezone].to_i
+        [@params[:groupByFieldName], @params[:aggregateFieldName]].compact_blank.each { |field| FieldPath.assert_column!(@resource, field) }
         resource = optimize_record_loading(@resource, get_resource)
 
         resource = filter_parser_for(resource).apply_filters
@@ -20,7 +21,8 @@ module ForestLiana
           next unless visible
 
           connection = association.klass.connection
-          key = "#{connection.quote_table_name(table)}.#{connection.quote_column_name(Array(association.klass.primary_key).first)}"
+          # With no primary key, only the key the related record holds was tested.
+          key = "#{connection.quote_table_name(table)}.#{connection.quote_column_name(Array(association.klass.primary_key).first || column)}"
           resource = resource.where("#{visible} OR #{key} IS NULL")
         end
         # The same for a relation's foreign key, read on the root table.

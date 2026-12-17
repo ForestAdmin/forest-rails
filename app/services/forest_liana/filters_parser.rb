@@ -223,7 +223,7 @@ module ForestLiana
       end
       quoted_field_name = ActiveRecord::Base.connection.quote_column_name(field_name)
 
-      column_found = current_resource.columns.find { |column| column.name == field.split(':').last }
+      column_found = current_resource.columns.find { |column| column.name == field_name }
       if column_found.nil? && !ForestLiana::SchemaHelper.is_smart_field?(current_resource, field_name)
         raise ForestLiana::Errors::HTTP422Error.new("Field '#{field}' not found")
       end

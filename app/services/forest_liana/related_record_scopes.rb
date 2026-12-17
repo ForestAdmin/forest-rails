@@ -50,8 +50,14 @@ module ForestLiana
 
       # A belongs_to is read on the root's own foreign key: a join would alias a self-referential
       # table, and cannot take a scope that reads its owner.
-      keyed = foreign_key_association(model, association.foreign_key)&.name == association.name
-      visible = keyed ? key_condition(association, user, timezone, field) : visible_condition(association, association.klass.table_name, user, timezone, field)
+      keyed = foreign_key_associations(model, association.foreign_key).any? { |candidate| candidate.name == association.name }
+      visible = if foreign_key
+                  foreign_key_condition(model, foreign_key, user, timezone)
+                elsif keyed
+                  key_condition(association, user, timezone, field)
+                else
+                  visible_condition(association, association.klass.table_name, user, timezone, field)
+                end
       return [nil, column] unless visible
 
       root_keys = Array(model.primary_key)
@@ -59,7 +65,7 @@ module ForestLiana
       shown = shown.where(visible).distinct.select(*root_keys.map { |key| model.arel_table[key] })
       # A foreign key the related record holds has its own derived table, beside the one its other
       # columns share. Digested, since MySQL refuses an alias over 64 characters.
-      nested = field && foreign_key_association(association.klass, field)
+      nested = field && foreign_key_associations(association.klass, field).any?
       suffix = nested ? Digest::MD5.hexdigest("#{association.name}.#{field}") : association.name
       derived = connection.quote_table_name("forest_visible_#{suffix}")
       root = connection.quote_table_name(model.table_name)
@@ -80,6 +86,11 @@ module ForestLiana
     # When the column read, +field+, is a foreign key that record holds, the record it points at must
     # be shown too: the key reads as that relation is served.
     def self.visible_condition(association, table, user, timezone, field = nil)
+      # With no primary key to match the record by, the key is tested on the joined row itself.
+      if association && !association.polymorphic? && association.klass.primary_key.nil? && !scoped?(association, user)
+        return field && foreign_key_condition(association.klass, field, user, timezone, table)
+      end
+
       visible = visible_keys(association, user, timezone, field)
       return unless visible
 
@@ -89,33 +100,37 @@ module ForestLiana
       "(#{columns.join(', ')}) IN (#{visible.to_sql})"
     end
 
-    # The to-one relation of +model+ whose foreign key is the root column +column+, or nil. A key
-    # that is also the model's primary key identifies the root record itself, so it stays as stored.
-    def self.foreign_key_association(model, column)
-      return if Array(model.primary_key).map(&:to_s).include?(column.to_s)
+    # The to-one relations of +model+ whose foreign key is the root column +column+: several may
+    # share one. A key that is also the model's primary key identifies the root record itself, so it
+    # stays as stored.
+    def self.foreign_key_associations(model, column)
+      return [] if Array(model.primary_key).map(&:to_s).include?(column.to_s)
 
-      SchemaUtils.belongs_to_associations(model).find do |association|
+      SchemaUtils.belongs_to_associations(model).select do |association|
         !association.polymorphic? && association.foreign_key.to_s == column.to_s &&
           Array(association.klass.primary_key).one? &&
           association.association_primary_key.to_s == association.klass.primary_key.to_s
       end
     end
 
-    # Whether the record the root column +column+ points at is one its collection's scope shows, or
-    # nil when +column+ is no such foreign key or that scope does not apply to related records. The
-    # foreign key then reads as empty for a hidden record, as the relation is served.
-    def self.foreign_key_condition(model, column, user, timezone)
-      association = foreign_key_association(model, column)
-      association && key_condition(association, user, timezone)
+    # Whether the record the root column +column+ points at is one its collection's scope shows, in
+    # each collection it is a key of, or nil when +column+ is no such foreign key or no such scope
+    # applies to related records. The foreign key then reads as empty for a hidden record, as the
+    # relation is served.
+    # +table+ is the name +model+ is joined under.
+    def self.foreign_key_condition(model, column, user, timezone, table = model.table_name)
+      foreign_key_associations(model, column)
+        .filter_map { |association| key_condition(association, user, timezone, table: table) }
+        .uniq.join(' AND ').presence
     end
 
     # The same for a belongs_to +association+, read on the root's foreign key.
-    def self.key_condition(association, user, timezone, field = nil)
+    def self.key_condition(association, user, timezone, field = nil, table: association.active_record.table_name)
       visible = visible_keys(association, user, timezone, field)
       return unless visible
 
       model = association.active_record
-      "#{model.quoted_table_name}.#{model.connection.quote_column_name(association.foreign_key)} IN (#{visible.to_sql})"
+      "#{model.connection.quote_table_name(table)}.#{model.connection.quote_column_name(association.foreign_key)} IN (#{visible.to_sql})"
     end
 
     # The primary keys of the records the scope of +association+'s collection shows, or nil. With
@@ -125,7 +140,7 @@ module ForestLiana
 
       klass = association.klass
       name = ForestLiana.name_for(klass)
-      scoped = !association.collection? && ScopeManager.applies_to_related_records?(name, user)
+      scoped = scoped?(association, user)
       key_shown = field && foreign_key_condition(klass, field, user, timezone)
       return unless scoped || key_shown
 
@@ -138,6 +153,11 @@ module ForestLiana
       joined = in_scope.eager_load_values + in_scope.includes_values
       in_scope = in_scope.except(:eager_load, :includes, :preload).left_outer_joins(joined) if joined.any?
       in_scope.select(*Array(klass.primary_key).map { |key| klass.arel_table[key] })
+    end
+
+    # Whether the scope of +association+'s collection hides its records. Has-many records never are.
+    def self.scoped?(association, user)
+      !user.nil? && !association.collection? && ScopeManager.applies_to_related_records?(ForestLiana.name_for(association.klass), user)
     end
 
     # The validated list the serializer walks: a relation whose model cannot be resolved is left out.
@@ -198,6 +218,6 @@ module ForestLiana
       end
     end
 
-    private_class_method :visible_keys, :key_condition, :flagged_associations, :redact_association, :redact_targets
+    private_class_method :visible_keys, :scoped?, :key_condition, :flagged_associations, :redact_association, :redact_targets
   end
 end
