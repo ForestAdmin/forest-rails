@@ -23,8 +23,9 @@ module ForestLiana
 
     # The SQL reading +column+ of the to-one record +association+ joins under +table+: null when
     # its collection's scope hides it, as it is served, so a search compares what the user sees.
-    def self.read_column(association, table, column, user, timezone)
-      visible = visible_condition(association, table, user, timezone)
+    # +field+ is that column's name: see visible_condition.
+    def self.read_column(association, table, column, user, timezone, field = nil)
+      visible = visible_condition(association, table, user, timezone, field)
       visible ? "CASE WHEN #{visible} THEN #{column} END" : column
     end
 
@@ -34,14 +35,14 @@ module ForestLiana
     # alone: a count keeps the join but not the eager load that brings the related table in. The
     # derived table reads the whole root table, so other databases read the joined column directly.
     # With +foreign_key+, the column sorted is that foreign key on the root table, read as the
-    # relation is served.
-    def self.sort_column(association, table, column, user, timezone, foreign_key: nil)
+    # relation is served. +field+ is the name of the related column sorted: see visible_condition.
+    def self.sort_column(association, table, column, user, timezone, foreign_key: nil, field: nil)
       return [nil, column] if association.nil? || association.polymorphic?
 
       model = association.active_record
       connection = model.connection
       unless connection.adapter_name.match?(/mysql|trilogy/i)
-        return [nil, read_column(association, table, column, user, timezone)] unless foreign_key
+        return [nil, read_column(association, table, column, user, timezone, field)] unless foreign_key
 
         visible = foreign_key_condition(model, foreign_key, user, timezone)
         return [nil, visible ? "CASE WHEN #{visible} THEN #{column} END" : column]
@@ -50,13 +51,17 @@ module ForestLiana
       # A belongs_to is read on the root's own foreign key: a join would alias a self-referential
       # table, and cannot take a scope that reads its owner.
       keyed = foreign_key_association(model, association.foreign_key)&.name == association.name
-      visible = keyed ? key_condition(association, user, timezone) : visible_condition(association, association.klass.table_name, user, timezone)
+      visible = keyed ? key_condition(association, user, timezone, field) : visible_condition(association, association.klass.table_name, user, timezone, field)
       return [nil, column] unless visible
 
       root_keys = Array(model.primary_key)
       shown = keyed ? model.unscoped : model.unscoped.joins(association.name)
       shown = shown.where(visible).distinct.select(*root_keys.map { |key| model.arel_table[key] })
-      derived = connection.quote_table_name("forest_visible_#{association.name}")
+      # A foreign key the related record holds has its own derived table, beside the one its other
+      # columns share. Digested, since MySQL refuses an alias over 64 characters.
+      nested = field && foreign_key_association(association.klass, field)
+      suffix = nested ? Digest::MD5.hexdigest("#{association.name}.#{field}") : association.name
+      derived = connection.quote_table_name("forest_visible_#{suffix}")
       root = connection.quote_table_name(model.table_name)
       keys = root_keys.map { |key| connection.quote_column_name(key) }
       on = keys.map { |key| "#{derived}.#{key} = #{root}.#{key}" }.join(' AND ')
@@ -72,8 +77,10 @@ module ForestLiana
 
     # Whether the record +association+ joins under +table+ is one its collection's scope shows, or
     # nil when that scope does not apply to related records. Has-many records are never hidden.
-    def self.visible_condition(association, table, user, timezone)
-      visible = visible_keys(association, user, timezone)
+    # When the column read, +field+, is a foreign key that record holds, the record it points at must
+    # be shown too: the key reads as that relation is served.
+    def self.visible_condition(association, table, user, timezone, field = nil)
+      visible = visible_keys(association, user, timezone, field)
       return unless visible
 
       keys = Array(association.klass.primary_key)
@@ -103,23 +110,30 @@ module ForestLiana
     end
 
     # The same for a belongs_to +association+, read on the root's foreign key.
-    def self.key_condition(association, user, timezone)
-      visible = visible_keys(association, user, timezone)
+    def self.key_condition(association, user, timezone, field = nil)
+      visible = visible_keys(association, user, timezone, field)
       return unless visible
 
       model = association.active_record
       "#{model.quoted_table_name}.#{model.connection.quote_column_name(association.foreign_key)} IN (#{visible.to_sql})"
     end
 
-    # The primary keys of the records the scope of +association+'s collection shows, or nil.
-    def self.visible_keys(association, user, timezone)
-      return if user.nil? || association.nil? || association.collection? || association.polymorphic?
+    # The primary keys of the records the scope of +association+'s collection shows, or nil. With
+    # +field+ a foreign key they hold, only of those whose key is empty or points at a shown record.
+    def self.visible_keys(association, user, timezone, field = nil)
+      return if user.nil? || association.nil? || association.polymorphic?
 
       klass = association.klass
       name = ForestLiana.name_for(klass)
-      return unless ScopeManager.applies_to_related_records?(name, user)
+      scoped = !association.collection? && ScopeManager.applies_to_related_records?(name, user)
+      key_shown = field && foreign_key_condition(klass, field, user, timezone)
+      return unless scoped || key_shown
 
-      in_scope = ScopeManager.apply_scopes_on_records(klass.unscoped, user, name, timezone)
+      in_scope = scoped ? ScopeManager.apply_scopes_on_records(klass.unscoped, user, name, timezone) : klass.unscoped
+      if key_shown
+        key = "#{klass.quoted_table_name}.#{klass.connection.quote_column_name(field)}"
+        in_scope = in_scope.where("#{key_shown} OR #{key} IS NULL")
+      end
       # A scope going through a relation eager loads it, which would select every column.
       joined = in_scope.eager_load_values + in_scope.includes_values
       in_scope = in_scope.except(:eager_load, :includes, :preload).left_outer_joins(joined) if joined.any?

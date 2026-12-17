@@ -279,5 +279,142 @@ describe 'Related records outside their collection scope', type: :request do
 
       expect(list({})).to eq(['Ginger Tree'])
     end
+
+    describe 'on the foreign key the related record holds' do
+      let(:flagged) { ['Island'] }
+
+      # Trees reach a location through their island, and the location holds the island's key.
+      before do
+        allow(ForestLiana::ScopeManager).to receive(:fetch_scopes).and_return({
+          'scopes' => {
+            'Island' => { 'aggregator' => 'and', 'conditions' => [{ 'field' => 'name', 'operator' => 'equal', 'value' => 'Shown' }] }
+          },
+          'related_record_scopes' => flagged,
+          'team' => { 'id' => '1', 'name' => 'Operations' }
+        })
+        [[island, 'Skull'], [other, 'Other'], [shown, 'Shown']].each do |record, name|
+          Location.create!(island: record, coordinates: name == 'Shown' ? 'shown' : "#{name} spot")
+        end
+        Tree.create!(name: 'Plum Tree', island: shown, owner: michel, cutter: michel)
+        Tree.create!(name: 'Bare Tree', island: nil, owner: michel, cutter: michel)
+        Tree.create!(name: 'Fig Tree', island: other, owner: michel, cutter: michel)
+      end
+
+      after { Location.delete_all }
+
+      let(:shown) { Island.create!(name: 'Shown') }
+      let(:other) { Island.create!(name: 'Other') }
+      let(:unserved) { ['Ginger Tree', 'Lemon Tree', 'Bare Tree', 'Fig Tree'] }
+
+      def island_id(operator, value = nil)
+        { field: 'location:island_id', operator: operator, value: value }
+      end
+
+      def list_by(condition)
+        list(filters: JSON.generate(condition))
+      end
+
+      it 'reads it as the relation is served in a filter' do
+        expect(list_by(island_id('equal', island.id))).to eq([])
+        expect(list_by(island_id('equal', shown.id))).to eq(['Plum Tree'])
+        expect(list_by(island_id('not_equal', shown.id))).to eq([])
+        expect(list_by(island_id('greater_than', 0))).to eq(['Plum Tree'])
+        expect(list_by(island_id('in', "#{island.id},#{shown.id}"))).to eq(['Plum Tree'])
+        expect(list_by(island_id('present'))).to eq(['Plum Tree'])
+        expect(list_by(island_id('blank'))).to match_array(unserved)
+        expect(list_by(aggregator: 'or', conditions: [island_id('equal', island.id), island_id('equal', shown.id)]))
+          .to eq(['Plum Tree'])
+      end
+
+      it 'reads it as the relation is served in a filter through a has-many relation' do
+        users_by = lambda do |id|
+          get '/forest/User', params: { fields: { 'User' => 'id,name' }, page: { 'number' => '1', 'size' => '10' }, timezone: 'Europe/Paris',
+                                        filters: JSON.generate({ field: 'trees_by_name:island_id', operator: 'equal', value: id }) }, headers: auth_headers
+          expect(response.status).to eq(200), response.body
+          JSON.parse(response.body)['data'].map { |user| user['attributes']['name'] }
+        end
+
+        ['Fig Tree', 'Plum Tree'].each { |name| User.create!(name: name) }
+
+        expect(users_by.call(other.id)).to eq([])
+        expect(users_by.call(shown.id)).to eq(['Plum Tree'])
+      end
+
+      it 'keeps reading the other fields of the related record' do
+        expect(list_by(field: 'location:coordinates', operator: 'equal', value: 'Other spot')).to eq(['Fig Tree'])
+      end
+
+      it 'filters a value chart as the relation is served' do
+        expect(chart(type: 'Value', filter: JSON.generate(island_id('equal', island.id)))['countCurrent']).to eq(0)
+        expect(chart(type: 'Value', filter: JSON.generate(island_id('equal', shown.id)))['countCurrent']).to eq(1)
+      end
+
+      # The only key served comes first or last, and the next sort orders the others.
+      def expect_served_order
+        expect(list(sort: '-location.island_id,name')).to eq(['Plum Tree'] + unserved.sort)
+        expect(list(sort: 'location.island_id,-name')).to eq(unserved.sort.reverse + ['Plum Tree'])
+      end
+
+      it 'sorts on it as the relation is served' do
+        expect_served_order
+      end
+
+      it 'sorts on it through the derived table MySQL needs' do
+        allow(Tree.connection).to receive(:adapter_name).and_return('Mysql2')
+
+        expect_served_order
+        expect(list(sort: '-location.island_id,location.coordinates').first).to eq('Plum Tree')
+        expect(sql_of { list(sort: 'location.island_id') }).to include('forest_visible_')
+      end
+
+      it 'groups a chart on it as the relation is served' do
+        expect(chart(type: 'Pie', groupByFieldName: 'location:island_id'))
+          .to match_array([{ 'key' => shown.id, 'value' => 1 }, { 'key' => nil, 'value' => 1 }])
+      end
+
+      it 'keeps the rows whose related record holds no key in the empty group of a chart' do
+        Location.where(island_id: shown.id).update_all(island_id: nil)
+
+        expect(chart(type: 'Pie', groupByFieldName: 'location:island_id')).to eq([{ 'key' => nil, 'value' => 2 }])
+      end
+
+      it 'counts it in a chart as the relation is served' do
+        expect(chart(type: 'Pie', groupByFieldName: 'name', aggregateFieldName: 'location:island_id'))
+          .to include({ 'key' => 'Plum Tree', 'value' => 1 })
+        expect(chart(type: 'Pie', groupByFieldName: 'name', aggregateFieldName: 'location:island_id').map { |row| row['key'] })
+          .not_to include('Fig Tree', 'Lemon Tree', 'Ginger Tree')
+      end
+
+      it 'matches it in an extended search only when its record is shown' do
+        allow(ForestLiana::RelatedRecordScopes).to receive(:foreign_key_condition).and_call_original
+        allow(ForestLiana::RelatedRecordScopes).to receive(:foreign_key_condition)
+          .with(Location, 'coordinates', anything, anything).and_return("#{Location.quoted_table_name}.island_id = #{shown.id}")
+
+        expect(list(search: 'spot', searchExtended: '1')).to eq([])
+        expect(list(search: 'shown', searchExtended: '1')).to eq(['Plum Tree'])
+      end
+
+      it 'reads it as empty when the related record is outside its own scope' do
+        allow(ForestLiana::ScopeManager).to receive(:fetch_scopes).and_return({
+          'scopes' => {
+            'Island' => { 'aggregator' => 'and', 'conditions' => [{ 'field' => 'name', 'operator' => 'equal', 'value' => 'Shown' }] },
+            'Location' => { 'aggregator' => 'and', 'conditions' => [{ 'field' => 'coordinates', 'operator' => 'equal', 'value' => 'Other spot' }] }
+          },
+          'related_record_scopes' => ['Island', 'Location'],
+          'team' => { 'id' => '1', 'name' => 'Operations' }
+        })
+
+        expect(list_by(island_id('present'))).to eq([])
+      end
+
+      context 'when the scope does not apply to related records' do
+        let(:flagged) { [] }
+
+        it 'reads it as stored' do
+          expect(list_by(island_id('equal', other.id))).to eq(['Fig Tree'])
+          expect(chart(type: 'Pie', groupByFieldName: 'location:island_id')).to include({ 'key' => other.id, 'value' => 1 })
+        end
+      end
+    end
   end
 end

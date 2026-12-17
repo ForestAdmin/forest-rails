@@ -214,8 +214,11 @@ module ForestLiana
                   if !(column.respond_to?(:array) && column.array) && text_type?(column.type) && !malformed_uuid_search?
                     if @collection.search_fields.nil? || (association_search &&
                       association_search.include?(column.name))
-                      push_condition(column_conditions, association_search_condition(resource.table_name,
-                        column.name), "#{association}:#{column.name}")
+                      condition = association_search_condition(resource.table_name, column.name)
+                      # A foreign key the related record holds matches as the root's does above.
+                      visible = RelatedRecordScopes.foreign_key_condition(resource.klass, column.name, @user, @params[:timezone])
+                      condition = "(#{visible} AND #{condition})" if visible
+                      push_condition(column_conditions, condition, "#{association}:#{column.name}")
                     end
                   end
                 end
@@ -319,7 +322,7 @@ module ForestLiana
         referenced_table = association ? association_table_name(association.name) : ref
         column = ForestLiana::AdapterHelper.format_column_name(referenced_table, field)
 
-        join, column = RelatedRecordScopes.sort_column(association, referenced_table, column, @user, @params[:timezone])
+        join, column = RelatedRecordScopes.sort_column(association, referenced_table, column, @user, @params[:timezone], field: field)
         @records = @records.joins(join) if join
         column
       else
