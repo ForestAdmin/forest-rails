@@ -27,7 +27,8 @@ module ForestLiana
     end
 
     # Refuses a path whose column the model does not hold under that very name. A sort or a chart
-    # names a column as the schema does. A smart field or relation passes: it reads no column.
+    # names a column as the schema does. A smart field or relation passes, since it reads no column,
+    # unless it has the name of a table.
     def self.assert_column!(model, path)
       relation, column = path.include?(':') ? path.split(':') : [nil, path]
       reflection = model.reflect_on_association(relation.to_sym) if relation
@@ -35,7 +36,8 @@ module ForestLiana
 
       holder = relation ? reflection&.klass : model
       return if holder&.column_names&.include?(column)
-      return if SchemaHelper.is_smart_field?(holder || model, holder ? column : relation)
+      table = relation && !holder && model.connection.data_source_exists?(relation)
+      return if !table && SchemaHelper.is_smart_field?(holder || model, holder ? column : relation)
 
       raise ForestLiana::Errors::HTTP422Error.new("Field '#{path}' not found")
     end

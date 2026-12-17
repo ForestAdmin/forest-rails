@@ -479,22 +479,26 @@ describe 'Related records outside their collection scope', type: :request do
         expect(list_by(field: 'island_id', operator: 'present', value: nil)).to eq([])
 
         declare_belongs_to(Tree => [Tree.reflect_on_association(:island), keeper.call(Tree)])
-        joins = sql_of { list(sort: 'island_id,island.name') }.scan(/\) ["`](forest_visible_\w+)["`] ON/).flatten
+        joins = sql_of { list(sort: 'island_id,island.name') }.scan(/\) (?:AS )?["`](forest_visible_\w+)["`] ON/).flatten
         expect(joins.size).to eq(2)
         expect(joins.uniq).to eq(joins)
       end
 
-      it 'reads a key shared with a relation to a subclass as the relation to its parent class is served' do
-        relations = { site: 'Location', town: 'Town' }.map do |name, class_name|
+      it 'tests a key shared with a relation to a subclass on the records of that subclass only' do
+        stub_const('Town', Class.new(Location) { self.inheritance_column = 'coordinates' })
+        relations = { town: 'Town', site: 'Location' }.map do |name, class_name|
           ActiveRecord::Reflection.create(:belongs_to, name, nil, { class_name: class_name, foreign_key: 'island_id' }, Tree)
         end
         declare_belongs_to(Tree => relations)
+        Location.find_or_initialize_by(id: shown.id).update!(coordinates: 'Town')
         allow(ForestLiana::ScopeManager).to receive(:fetch_scopes).and_return({
-          'scopes' => { 'Town' => { 'aggregator' => 'and', 'conditions' => [{ 'field' => 'coordinates', 'operator' => 'equal', 'value' => 'none' }] } },
+          'scopes' => { 'Town' => { 'aggregator' => 'and', 'conditions' => [{ 'field' => 'id', 'operator' => 'equal', 'value' => 0 }] } },
           'related_record_scopes' => ['Town'], 'team' => { 'id' => '1', 'name' => 'Operations' }
         })
 
-        expect(list_by(field: 'island_id', operator: 'present', value: nil)).to match_array(Tree.where.not(island_id: nil).pluck(:name))
+        others = Tree.where.not(island_id: [nil, shown.id]).pluck(:name)
+        expect(others).not_to be_empty
+        expect(list_by(field: 'island_id', operator: 'present', value: nil)).to match_array(others)
       end
 
       it 'reads it on a related record that has no primary key' do
@@ -536,6 +540,13 @@ describe 'Related records outside their collection scope', type: :request do
         ['score', 'rank'].each { |name| allow(ForestLiana::SchemaHelper).to receive(:is_smart_field?).with(Tree, name).and_return(true) }
 
         ['score', 'rank:name'].each { |path| expect { ForestLiana::FieldPath.assert_column!(Tree, path) }.not_to raise_error }
+      end
+
+      it 'refuses a table name in a sort when a smart relation has the same name' do
+        allow(ForestLiana::SchemaHelper).to receive(:is_smart_field?).and_call_original
+        allow(ForestLiana::SchemaHelper).to receive(:is_smart_field?).with(Tree, 'trees').and_return(true)
+
+        expect { ForestLiana::FieldPath.assert_column!(Tree, 'trees:island_id') }.to raise_error(ForestLiana::Errors::HTTP422Error)
       end
 
       it 'accepts only the names the models hold' do

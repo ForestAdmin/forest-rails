@@ -119,14 +119,19 @@ module ForestLiana
     # each collection it is a key of, or nil when +column+ is no such foreign key or no such scope
     # applies to related records. The foreign key then reads as empty for a hidden record, as the
     # relation is served.
-    # A relation to a subclass is left to the one to its parent class when both share the key: that
-    # one serves the same record. +table+ is the name +model+ is joined under.
+    # A relation to a subclass that shares its key is tested on the records of that subclass only: the
+    # others are served by the relations it shares the key with. +table+ is the name +model+ is
+    # joined under.
     def self.foreign_key_condition(model, column, user, timezone, table = model.table_name)
       associations = foreign_key_associations(model, column)
-      associations
-        .reject { |association| associations.any? { |other| association.klass < other.klass } }
-        .filter_map { |association| key_condition(association, user, timezone, table: table) }
-        .uniq.join(' AND ').presence
+      associations.filter_map do |association|
+        condition = key_condition(association, user, timezone, table: table)
+        klass = association.klass
+        next condition if condition.nil? || associations.one? || klass.descends_from_active_record?
+
+        key = "#{model.connection.quote_table_name(table)}.#{model.connection.quote_column_name(column)}"
+        "(#{condition} OR #{key} NOT IN (#{klass.unscoped.select(klass.primary_key).to_sql}))"
+      end.uniq.join(' AND ').presence
     end
 
     # The same for a belongs_to +association+, read on the root's foreign key.
