@@ -36,7 +36,7 @@ module ForestLiana
 
       holder = relation ? reflection&.klass : model
       return if holder&.column_names&.include?(column)
-      table = relation && !holder && model.connection.data_source_exists?(relation)
+      table = relation && !holder && model.connection.data_sources.any? { |name| name.casecmp?(relation) }
       return if !table && SchemaHelper.is_smart_field?(holder || model, holder ? column : relation)
 
       raise ForestLiana::Errors::HTTP422Error.new("Field '#{path}' not found")

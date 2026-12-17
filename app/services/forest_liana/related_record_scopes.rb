@@ -127,7 +127,7 @@ module ForestLiana
       associations.filter_map do |association|
         condition = key_condition(association, user, timezone, table: table)
         klass = association.klass
-        next condition if condition.nil? || associations.one? || klass.descends_from_active_record?
+        next condition if condition.nil? || associations.map(&:klass).uniq.one? || klass.descends_from_active_record?
 
         key = "#{model.connection.quote_table_name(table)}.#{model.connection.quote_column_name(column)}"
         "(#{condition} OR #{key} NOT IN (#{klass.unscoped.select(klass.primary_key).to_sql}))"

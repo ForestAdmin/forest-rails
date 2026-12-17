@@ -499,6 +499,10 @@ describe 'Related records outside their collection scope', type: :request do
         others = Tree.where.not(island_id: [nil, shown.id]).pluck(:name)
         expect(others).not_to be_empty
         expect(list_by(field: 'island_id', operator: 'present', value: nil)).to match_array(others)
+
+        hometown = ActiveRecord::Reflection.create(:belongs_to, :hometown, nil, { class_name: 'Town', foreign_key: 'island_id' }, Tree)
+        declare_belongs_to(Tree => [relations.first, hometown])
+        expect(list_by(field: 'island_id', operator: 'present', value: nil)).to eq([])
       end
 
       it 'reads it on a related record that has no primary key' do
@@ -544,9 +548,11 @@ describe 'Related records outside their collection scope', type: :request do
 
       it 'refuses a table name in a sort when a smart relation has the same name' do
         allow(ForestLiana::SchemaHelper).to receive(:is_smart_field?).and_call_original
-        allow(ForestLiana::SchemaHelper).to receive(:is_smart_field?).with(Tree, 'trees').and_return(true)
+        ['trees', 'Trees'].each do |name|
+          allow(ForestLiana::SchemaHelper).to receive(:is_smart_field?).with(Tree, name).and_return(true)
 
-        expect { ForestLiana::FieldPath.assert_column!(Tree, 'trees:island_id') }.to raise_error(ForestLiana::Errors::HTTP422Error)
+          expect { ForestLiana::FieldPath.assert_column!(Tree, "#{name}:island_id") }.to raise_error(ForestLiana::Errors::HTTP422Error)
+        end
       end
 
       it 'accepts only the names the models hold' do
