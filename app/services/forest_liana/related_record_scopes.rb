@@ -64,9 +64,11 @@ module ForestLiana
       shown = keyed ? model.unscoped : model.unscoped.joins(association.name)
       shown = shown.where(visible).distinct.select(*root_keys.map { |key| model.arel_table[key] })
       # A foreign key the related record holds has its own derived table, beside the one its other
-      # columns share. Digested, since MySQL refuses an alias over 64 characters.
+      # columns share, as a foreign key of the root does. Digested, since MySQL refuses an alias
+      # over 64 characters.
       nested = field && foreign_key_associations(association.klass, field).any?
-      suffix = nested ? Digest::MD5.hexdigest("#{association.name}.#{field}") : association.name
+      own_table = nested || foreign_key
+      suffix = own_table ? Digest::MD5.hexdigest([association.name, field, foreign_key].join('.')) : association.name
       derived = connection.quote_table_name("forest_visible_#{suffix}")
       root = connection.quote_table_name(model.table_name)
       keys = root_keys.map { |key| connection.quote_column_name(key) }
@@ -117,9 +119,12 @@ module ForestLiana
     # each collection it is a key of, or nil when +column+ is no such foreign key or no such scope
     # applies to related records. The foreign key then reads as empty for a hidden record, as the
     # relation is served.
-    # +table+ is the name +model+ is joined under.
+    # A relation to a subclass is left to the one to its parent class when both share the key: that
+    # one serves the same record. +table+ is the name +model+ is joined under.
     def self.foreign_key_condition(model, column, user, timezone, table = model.table_name)
-      foreign_key_associations(model, column)
+      associations = foreign_key_associations(model, column)
+      associations
+        .reject { |association| associations.any? { |other| association.klass < other.klass } }
         .filter_map { |association| key_condition(association, user, timezone, table: table) }
         .uniq.join(' AND ').presence
     end
