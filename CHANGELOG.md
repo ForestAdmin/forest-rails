@@ -1,3 +1,10 @@
+## [9.23.2](https://github.com/ForestAdmin/forest-rails/compare/v9.23.1...v9.23.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **scopes:** read a related record's foreign key as its relation is served ([9065c4f](https://github.com/ForestAdmin/forest-rails/commit/9065c4f2267bf8b53082c4dc06a7f17a2bf654f9))
+
 ## [9.23.1](https://github.com/ForestAdmin/forest-rails/compare/v9.23.0...v9.23.1) (2026-12-03)
 
 
