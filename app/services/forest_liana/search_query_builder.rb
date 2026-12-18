@@ -214,8 +214,7 @@ module ForestLiana
                   if !(column.respond_to?(:array) && column.array) && text_type?(column.type) && !malformed_uuid_search?
                     if @collection.search_fields.nil? || (association_search &&
                       association_search.include?(column.name))
-                      push_condition(column_conditions, association_search_condition(resource.table_name,
-                        column.name), "#{association}:#{column.name}")
+                      push_condition(column_conditions, related_search_condition(resource, column.name), "#{association}:#{column.name}")
                     end
                   end
                 end
@@ -244,8 +243,7 @@ module ForestLiana
                 resource.klass.columns.each do |column|
                   if !(column.respond_to?(:array) && column.array) && text_type?(column.type) && !malformed_uuid_search?
                     if association_search.include?(column.name)
-                      push_condition(tag_conditions, association_search_condition(resource.table_name,
-                        column.name), "#{association}:#{column.name}")
+                      push_condition(tag_conditions, related_search_condition(resource, column.name), "#{association}:#{column.name}")
                     end
                   end
                 end
@@ -295,7 +293,7 @@ module ForestLiana
           field = detect_reference(field)
           if field.index('.').nil?
             column = ForestLiana::AdapterHelper.format_column_name(@resource.table_name, field)
-            association = RelatedRecordScopes.foreign_key_association(@resource, field)
+            association = RelatedRecordScopes.foreign_key_associations(@resource, field).first
             join, column = RelatedRecordScopes.sort_column(association, nil, column, @user, @params[:timezone], foreign_key: field)
             @records = @records.joins(join) if join
           else
@@ -319,7 +317,7 @@ module ForestLiana
         referenced_table = association ? association_table_name(association.name) : ref
         column = ForestLiana::AdapterHelper.format_column_name(referenced_table, field)
 
-        join, column = RelatedRecordScopes.sort_column(association, referenced_table, column, @user, @params[:timezone])
+        join, column = RelatedRecordScopes.sort_column(association, referenced_table, column, @user, @params[:timezone], field: field)
         @records = @records.joins(join) if join
         column
       else
@@ -332,12 +330,21 @@ module ForestLiana
     end
 
     def assert_sort_readable!(user, root_model)
-      assert_can_read_query_fields(user, root_model, sort_paths: @sort_field_paths || [])
+      sort_paths = @sort_field_paths || []
+      assert_can_read_query_fields(user, root_model, sort_paths: sort_paths)
+      sort_paths.each { |path| FieldPath.assert_column!(root_model, path) }
     end
 
     # Built whole, value included, since it joins conditions holding a scope's subquery: see search_param.
     def association_search_condition table_name, column_name
       "LOWER(#{format_column_name(table_name, column_name)}) LIKE #{@resource.connection.quote(search_pattern)}"
+    end
+
+    # A foreign key the related record holds matches as the root's does in search_param.
+    def related_search_condition(association, column_name)
+      condition = association_search_condition(association.table_name, column_name)
+      visible = RelatedRecordScopes.foreign_key_condition(association.klass, column_name, @user, @params[:timezone])
+      visible ? "(#{visible} AND #{condition})" : condition
     end
 
     # The search on a to-one relation's columns matches only a related record its collection's

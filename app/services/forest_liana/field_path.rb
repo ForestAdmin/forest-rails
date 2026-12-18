@@ -26,6 +26,22 @@ module ForestLiana
       leaf_collection_names(reflection.klass, rest)
     end
 
+    # Refuses a path whose column the model does not hold under that very name. A sort or a chart
+    # names a column as the schema does. A smart field or relation passes, since it reads no column,
+    # unless it has the name of a table.
+    def self.assert_column!(model, path)
+      relation, column = path.include?(':') ? path.split(':') : [nil, path]
+      reflection = model.reflect_on_association(relation.to_sym) if relation
+      return if reflection && SchemaUtils.polymorphic?(reflection)
+
+      holder = relation ? reflection&.klass : model
+      return if holder&.column_names&.include?(column)
+      table = relation && !holder && model.connection.data_sources.any? { |name| name.casecmp?(relation) }
+      return if !table && SchemaHelper.is_smart_field?(holder || model, holder ? column : relation)
+
+      raise ForestLiana::Errors::HTTP422Error.new("Field '#{path}' not found")
+    end
+
     def self.readable_leaves?(collection_names, readable_collection_names)
       collection_names.any? && collection_names.all? { |name| readable_collection_names.include?(name) }
     end
