@@ -40,7 +40,7 @@ module ForestLiana
 
       parent_model = SchemaUtils.find_model_from_collection_name(attributes[:parent_collection_name])
       # A collection backed by no model has no scope.
-      return if parent_model.nil?
+      return if parent_model.nil? || !HasManyGetter.parent_scoped?(parent_model, user)
 
       HasManyGetter.find_parent(parent_model, attributes[:parent_collection_id], user, select_all_timezone(attributes))
     end

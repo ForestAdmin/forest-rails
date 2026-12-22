@@ -8,6 +8,11 @@ module ForestLiana
 
     extend ForestLiana::RecordFindable
 
+    # Whether the scope of the parent's collection also governs the records related to it.
+    def self.parent_scoped?(resource, user)
+      ScopeManager.applies_to_related_records?(ForestLiana.name_for(resource), user)
+    end
+
     # The parent as the get-one route reads it: within the caller's scope on its collection.
     def self.find_parent(resource, id, user, timezone)
       records = ScopeManager.apply_scopes_on_records(
@@ -183,7 +188,11 @@ module ForestLiana
     end
 
     def prepare_query
-      parent_record = self.class.find_parent(@resource, @params[:id], @user, @params[:timezone])
+      parent_record = if self.class.parent_scoped?(@resource, @user)
+                        self.class.find_parent(@resource, @params[:id], @user, @params[:timezone])
+                      else
+                        find_record(get_resource(), @resource, @params[:id])
+                      end
       association = parent_record.send(@params[:association_name])
       @records = optimize_record_loading(association, @search_query_builder.perform(association))
       @base_records_for_batch = @records

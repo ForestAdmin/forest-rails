@@ -69,6 +69,7 @@ module ForestLiana
     def assert_parent_in_scope!
       attributes = @data['attributes'] unless @data.is_a?(Array)
       return if attributes.blank? || ResourcesGetter.ids_listed?(attributes)
+      return unless HasManyGetter.parent_scoped?(@resource, @forest_user)
 
       timezone = ResourcesGetter.select_all_timezone(attributes) || @params[:timezone]
       HasManyGetter.find_parent(@resource, @params[:id], @forest_user, timezone)

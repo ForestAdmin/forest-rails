@@ -10,6 +10,7 @@ describe 'Related data follows the scope of the parent collection', type: :reque
               'Authorization' => "Bearer #{token}" }
 
   let(:scopes) { { 'Island' => scope, 'User' => scope } }
+  let(:related_record_scopes) { scopes.keys }
   let!(:in_scope) { Island.create!(name: 'Corsica') }
   let!(:out_of_scope) { Island.create!(name: 'Skull') }
   let!(:in_scope_tree) { Tree.create!(name: 'Pine', island: in_scope) }
@@ -23,7 +24,7 @@ describe 'Related data follows the scope of the parent collection', type: :reque
     Rails.cache.write('forest.has_permission', false)
     ForestLiana::ScopeManager.invalidate_scope_cache(16)
     allow(ForestLiana::ScopeManager).to receive(:fetch_scopes).and_return({
-      'scopes' => scopes, 'team' => { 'id' => '1', 'name' => 'Operations' }
+      'scopes' => scopes, 'related_record_scopes' => related_record_scopes, 'team' => { 'id' => '1', 'name' => 'Operations' }
     })
   end
 
@@ -252,6 +253,43 @@ describe 'Related data follows the scope of the parent collection', type: :reque
     it('is the one of the query string when a dissociate names none') do
       delete "/forest/Island/#{in_scope.id}/relationships/trees?timezone=Europe/Paris",
              params: select_all(in_scope, parent_collection_id: nil, all_records_subset_query: {}), headers: headers, as: :json
+    end
+  end
+
+  describe 'a scope that does not apply to related records' do
+    let(:related_record_scopes) { ['Tree'] }
+
+    read.each do |route, (suffix, extra_params, served)|
+      it "leaves the related #{route} of every parent" do
+        get "/forest/Island/#{out_of_scope.id}/relationships/trees#{suffix}",
+            params: list_params.merge(extra_params), headers: headers
+
+        expect(response.status).to eq(200)
+        expect(served.call(response.body, 'Oak')).to be(true), response.body
+      end
+    end
+
+    it 'leaves a bulk delete' do
+      delete '/forest/Tree', params: select_all(out_of_scope), headers: headers, as: :json
+
+      expect(response.status).to eq(204)
+      expect(Tree.pluck(:name)).to eq(['Pine'])
+    end
+
+    it 'leaves a dissociate' do
+      delete "/forest/Island/#{out_of_scope.id}/relationships/trees",
+             params: select_all(out_of_scope), headers: headers, as: :json
+
+      expect(response.status).to eq(204)
+      expect(out_of_scope_tree.reload.island).to be_nil
+    end
+
+    it 'leaves a smart action, a parent that does not exist included' do
+      [out_of_scope, Island.new(id: 0)].each do |parent|
+        run_action(parent)
+
+        expect(response.status).to eq(200)
+      end
     end
   end
 
