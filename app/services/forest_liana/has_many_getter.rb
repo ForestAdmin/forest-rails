@@ -14,8 +14,8 @@ module ForestLiana
         base_records(resource), user, ForestLiana.name_for(resource), timezone
       )
 
-      # find_record returns nil on a composite key, where find raises.
-      find_record(records, resource, id) || raise(ActiveRecord::RecordNotFound)
+      # find_record returns nil on a composite key, where find raises, and [] for an empty list of ids.
+      find_record(records, resource, id).presence || raise(ActiveRecord::RecordNotFound)
     rescue ActiveRecord::RecordNotFound
       raise ForestLiana::Errors::HTTP404Error
     end

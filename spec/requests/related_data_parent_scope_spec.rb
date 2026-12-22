@@ -125,8 +125,9 @@ describe 'Related data follows the scope of the parent collection', type: :reque
   end
 
   describe 'a dissociate selecting all the related records' do
-    define_method(:dissociate_all_of) do |parent, query = ''|
-      delete "/forest/Island/#{parent.id}/relationships/trees#{query}", params: select_all(parent), headers: headers, as: :json
+    define_method(:dissociate_all_of) do |parent, query = '', attributes = {}|
+      delete "/forest/Island/#{parent.id}/relationships/trees#{query}",
+             params: select_all(parent, attributes), headers: headers, as: :json
     end
 
     it 'dissociates those of a parent within the scope' do
@@ -143,6 +144,23 @@ describe 'Related data follows the scope of the parent collection', type: :reque
         expect_not_found
         expect(out_of_scope_tree.reload.island).to eq(out_of_scope)
       end
+    end
+
+    it 'follows the parent of the route, whatever parent the body names' do
+      no_parent = { parent_collection_id: nil, parent_collection_name: nil, parent_association_name: nil }
+
+      [no_parent, { parent_collection_id: in_scope.id.to_s }].each do |attributes|
+        dissociate_all_of(out_of_scope, '', attributes)
+
+        expect_not_found
+        expect(out_of_scope_tree.reload.island).to eq(out_of_scope)
+      end
+    end
+
+    it 'answers 404 for a parent that does not exist' do
+      dissociate_all_of(Island.new(id: 0))
+
+      expect_not_found
     end
   end
 
@@ -162,17 +180,9 @@ describe 'Related data follows the scope of the parent collection', type: :reque
       expect_not_found
     end
 
-    it 'answers 404 when the action code resolves the ids itself' do
-      allow_any_instance_of(Forest::IslandsController).to receive(:ensure_record_ids_in_scope)
-      allow_any_instance_of(Forest::IslandsController).to receive(:test) do |controller|
-        ids = ForestLiana::ResourcesGetter.get_ids_from_request(controller.params, controller.forest_user)
-        controller.render json: { ids: ids }
-      end
+    it 'answers 404 for an empty list as the parent id' do
+      run_action(in_scope, parent_collection_id: [])
 
-      run_action(in_scope)
-      expect(JSON.parse(response.body)).to eq({ 'ids' => [in_scope_tree.id] })
-
-      run_action(out_of_scope)
       expect_not_found
     end
 
@@ -190,6 +200,42 @@ describe 'Related data follows the scope of the parent collection', type: :reque
 
         expect(response.status).to eq(200)
       end
+    end
+  end
+
+  describe 'the ids resolved from a select-all' do
+    define_method(:ids_of) do |parent|
+      ForestLiana::ResourcesGetter.get_ids_from_request(
+        ActionController::Parameters.new(select_all(parent)), { 'id' => '38', 'rendering_id' => 16 }
+      )
+    end
+
+    it 'are those of a parent within the scope' do
+      expect(ids_of(in_scope)).to eq([in_scope_tree.id])
+    end
+
+    it 'are refused for a parent outside the scope' do
+      expect { ids_of(out_of_scope) }.to raise_error(ForestLiana::Errors::HTTP404Error)
+    end
+  end
+
+  describe 'the timezone of the scope on the parent collection' do
+    before { allow(ForestLiana::ScopeManager).to receive(:apply_scopes_on_records).and_call_original }
+
+    after do
+      expect(ForestLiana::ScopeManager).to have_received(:apply_scopes_on_records)
+        .with(anything, anything, 'Island', 'Europe/Paris').at_least(:once)
+    end
+
+    it('is the one of a related list') do
+      get "/forest/Island/#{in_scope.id}/relationships/trees", params: list_params, headers: headers
+    end
+
+    it('is the one of a smart action') { run_action(in_scope) }
+
+    it('is the one of a dissociate') do
+      delete "/forest/Island/#{in_scope.id}/relationships/trees",
+             params: select_all(in_scope, parent_collection_id: nil), headers: headers, as: :json
     end
   end
 

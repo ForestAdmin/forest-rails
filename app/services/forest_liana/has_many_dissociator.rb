@@ -31,7 +31,7 @@ module ForestLiana
     end
 
     def perform
-      @record = find_record(@resource, @resource, @params[:id])
+      @record = find_parent
       associated_records = @record.send(@association.name)
 
       remove_association = !@with_deletion || @association.macro == :has_and_belongs_to_many
@@ -60,6 +60,20 @@ module ForestLiana
           end
         end
       end
+    end
+
+    private
+
+    def find_parent
+      attributes = @data['attributes'] unless @data.is_a?(Array)
+      if attributes.blank? || ResourcesGetter.ids_listed?(attributes)
+        return find_record(@resource, @resource, @params[:id])
+      end
+
+      # The parent of the route is the one written to, whatever parent a select-all names.
+      HasManyGetter.find_parent(
+        @resource, @params[:id], @forest_user, ResourcesGetter.select_all_timezone(attributes)
+      )
     end
   end
 end

@@ -25,7 +25,7 @@ module ForestLiana
 
     def self.get_ids_from_request(params, user, limit: nil)
       attributes = params.dig('data', 'attributes')
-      return attributes[:ids] if attributes&.fetch(:all_records, false) == false && attributes[:ids]
+      return attributes[:ids] if ids_listed?(attributes)
 
       attributes = merge_subset_query(attributes)
       resources_getter = initialize_resources_getter(attributes, user)
@@ -42,8 +42,15 @@ module ForestLiana
       # A collection backed by no model has no scope.
       return if parent_model.nil?
 
-      timezone = attributes.dig(:all_records_subset_query, :timezone) || attributes[:timezone]
-      HasManyGetter.find_parent(parent_model, attributes[:parent_collection_id], user, timezone)
+      HasManyGetter.find_parent(parent_model, attributes[:parent_collection_id], user, select_all_timezone(attributes))
+    end
+
+    def self.ids_listed?(attributes)
+      attributes&.fetch(:all_records, false) == false && attributes[:ids]
+    end
+
+    def self.select_all_timezone(attributes)
+      attributes.dig(:all_records_subset_query, :timezone) || attributes[:timezone]
     end
 
     def assert_sort_readable!

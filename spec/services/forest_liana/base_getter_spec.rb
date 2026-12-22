@@ -10,6 +10,22 @@ module ForestLiana
 
     after { Address.destroy_all; User.destroy_all }
 
+    describe '.base_records' do
+      let(:model) { Class.new(User) { default_scope { where(name: 'Michel') } } }
+
+      before { %w[Michel Robert].each { |name| User.create!(name: name) } }
+
+      it 'ignores the default scope of the model' do
+        expect(described_class.base_records(model).pluck(:name)).to match_array(%w[Michel Robert])
+      end
+
+      it 'keeps the default scope of a model with soft deletion' do
+        model.define_method(:really_destroyed?) { false }
+
+        expect(described_class.base_records(model).pluck(:name)).to eq(['Michel'])
+      end
+    end
+
     describe '#preload_polymorphic_associations' do
       # Address#addressable is a real polymorphic belongs_to in the dummy app - exercised
       # directly here rather than through a getter, so this pins the shared mechanism itself
