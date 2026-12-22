@@ -6,6 +6,7 @@ module ForestLiana
     rescue_from ForestLiana::Ability::Exceptions::AccessDenied, with: :render_error
     rescue_from ForestLiana::Errors::HTTP400Error, with: :render_error
     rescue_from ForestLiana::Errors::HTTP403Error, with: :render_error
+    rescue_from ForestLiana::Errors::HTTP404Error, with: :render_error
     rescue_from ForestLiana::Errors::HTTP422Error, with: :render_error
     rescue_from ForestLiana::Errors::PermissionsUnavailableError, with: :render_error
     rescue_from ForestLiana::Ability::Exceptions::ActionConditionError, with: :render_error

@@ -34,6 +34,18 @@ module ForestLiana
       filter_excluded_ids(ids, attributes[:all_records_ids_excluded])
     end
 
+    # For a select-all whose ids are resolved later, or never, by the action's own code.
+    def self.assert_parent_in_scope!(attributes, user)
+      return unless related_data?(attributes)
+
+      parent_model = SchemaUtils.find_model_from_collection_name(attributes[:parent_collection_name])
+      # A collection backed by no model has no scope.
+      return if parent_model.nil?
+
+      timezone = attributes.dig(:all_records_subset_query, :timezone) || attributes[:timezone]
+      HasManyGetter.find_parent(parent_model, attributes[:parent_collection_id], user, timezone)
+    end
+
     def assert_sort_readable!
       @search_query_builder.assert_sort_readable!(@user, @resource)
     end

@@ -6,8 +6,12 @@ module ForestLiana
       ForestLiana.apimap.find { |collection| collection.name.to_s == collection_name }
     end
 
+    def self.base_records(resource)
+      resource.instance_methods.include?(:really_destroyed?) ? resource : resource.unscoped
+    end
+
     def get_resource
-      @resource.instance_methods.include?(:really_destroyed?) ? @resource : @resource.unscoped
+      self.class.base_records(@resource)
     end
 
     def includes_for_serialization
