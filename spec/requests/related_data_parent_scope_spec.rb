@@ -157,6 +157,17 @@ describe 'Related data follows the scope of the parent collection', type: :reque
       end
     end
 
+    it 'still reads the parent within the default scope of its model' do
+      Island.send(:default_scope) { where.not(name: 'Corsica') }
+
+      dissociate_all_of(in_scope)
+
+      expect(response.status).to eq(500)
+      expect(in_scope_tree.reload.island_id).to eq(in_scope.id)
+    ensure
+      Island.default_scopes = []
+    end
+
     it 'answers 404 for a parent that does not exist' do
       dissociate_all_of(Island.new(id: 0))
 
@@ -236,6 +247,11 @@ describe 'Related data follows the scope of the parent collection', type: :reque
     it('is the one of a dissociate') do
       delete "/forest/Island/#{in_scope.id}/relationships/trees",
              params: select_all(in_scope, parent_collection_id: nil), headers: headers, as: :json
+    end
+
+    it('is the one of the query string when a dissociate names none') do
+      delete "/forest/Island/#{in_scope.id}/relationships/trees?timezone=Europe/Paris",
+             params: select_all(in_scope, parent_collection_id: nil, all_records_subset_query: {}), headers: headers, as: :json
     end
   end
 
