@@ -1,3 +1,10 @@
+## [9.23.3](https://github.com/ForestAdmin/forest-rails/compare/v9.23.2...v9.23.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **scopes:** read related records only of a parent within the scope ([#859](https://github.com/ForestAdmin/forest-rails/issues/859)) ([353871a](https://github.com/ForestAdmin/forest-rails/commit/353871adcb1e6292068dd3344b2e32bbd1198ac1))
+
 ## [9.23.2](https://github.com/ForestAdmin/forest-rails/compare/v9.23.1...v9.23.2) (2026-12-18)
 
 
