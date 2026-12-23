@@ -63,8 +63,9 @@ module ForestLiana
       begin
         attributes = @parameters[:data][:attributes]
 
-        # if performing a `selectAll` let the `get_ids_from_request` handle the scopes
-        return if attributes[:all_records]
+        # if performing a `selectAll` let the `get_ids_from_request` handle the scopes of the
+        # records, and only check the parent they are selected through
+        return ForestLiana::ResourcesGetter.assert_parent_in_scope!(attributes, forest_user) if attributes[:all_records]
 
         # user is using the composite_primary_keys gem
         if @resource.primary_key.kind_of?(Array)

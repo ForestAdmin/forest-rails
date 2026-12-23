@@ -25,13 +25,34 @@ module ForestLiana
 
     def self.get_ids_from_request(params, user, limit: nil)
       attributes = params.dig('data', 'attributes')
-      return attributes[:ids] if attributes&.fetch(:all_records, false) == false && attributes[:ids]
+      return attributes[:ids] if ids_listed?(attributes)
 
       attributes = merge_subset_query(attributes)
+      # On a select-all delete or dissociate, the timezone is in the query string only.
+      attributes[:timezone] ||= params[:timezone]
       resources_getter = initialize_resources_getter(attributes, user)
       ids = fetch_ids(resources_getter, limit: limit)
 
       filter_excluded_ids(ids, attributes[:all_records_ids_excluded])
+    end
+
+    # For a select-all whose ids are resolved later, or never, by the action's own code.
+    def self.assert_parent_in_scope!(attributes, user)
+      return unless attributes[:parent_collection_id] && attributes[:parent_collection_name]
+
+      parent_model = SchemaUtils.find_model_from_collection_name(attributes[:parent_collection_name])
+      # A collection backed by no model has no scope.
+      return if parent_model.nil? || !HasManyGetter.parent_scoped?(parent_model, user)
+
+      HasManyGetter.find_parent(parent_model, attributes[:parent_collection_id], user, select_all_timezone(attributes))
+    end
+
+    def self.ids_listed?(attributes)
+      attributes&.fetch(:all_records, false) == false && attributes[:ids]
+    end
+
+    def self.select_all_timezone(attributes)
+      attributes.dig(:all_records_subset_query, :timezone) || attributes[:timezone]
     end
 
     def assert_sort_readable!

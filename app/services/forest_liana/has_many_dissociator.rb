@@ -31,6 +31,7 @@ module ForestLiana
     end
 
     def perform
+      assert_parent_in_scope!
       @record = find_record(@resource, @resource, @params[:id])
       associated_records = @record.send(@association.name)
 
@@ -60,6 +61,18 @@ module ForestLiana
           end
         end
       end
+    end
+
+    private
+
+    # The parent of the route is the one written to, whatever parent a select-all names.
+    def assert_parent_in_scope!
+      attributes = @data['attributes'] unless @data.is_a?(Array)
+      return if attributes.blank? || ResourcesGetter.ids_listed?(attributes)
+      return unless HasManyGetter.parent_scoped?(@resource, @forest_user)
+
+      timezone = ResourcesGetter.select_all_timezone(attributes) || @params[:timezone]
+      HasManyGetter.find_parent(@resource, @params[:id], @forest_user, timezone)
     end
   end
 end

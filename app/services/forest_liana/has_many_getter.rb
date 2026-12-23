@@ -6,6 +6,25 @@ module ForestLiana
 
     SUPPORTED_ASSOCIATION_MACROS = [:belongs_to, :has_one, :has_and_belongs_to_many].freeze
 
+    extend ForestLiana::RecordFindable
+
+    # Whether the scope of the parent's collection also governs the records related to it.
+    def self.parent_scoped?(resource, user)
+      ScopeManager.applies_to_related_records?(ForestLiana.name_for(resource), user)
+    end
+
+    # The parent as the get-one route reads it: within the caller's scope on its collection.
+    def self.find_parent(resource, id, user, timezone)
+      records = ScopeManager.apply_scopes_on_records(
+        base_records(resource), user, ForestLiana.name_for(resource), timezone
+      )
+
+      # find_record returns nil on a composite key, where find raises, and [] for an empty list of ids.
+      find_record(records, resource, id).presence || raise(ActiveRecord::RecordNotFound)
+    rescue ActiveRecord::RecordNotFound
+      raise ForestLiana::Errors::HTTP404Error
+    end
+
     def initialize(resource, association, params, forest_user)
       @resource = resource
       @association = association
@@ -169,7 +188,11 @@ module ForestLiana
     end
 
     def prepare_query
-      parent_record = find_record(get_resource(), @resource, @params[:id])
+      parent_record = if self.class.parent_scoped?(@resource, @user)
+                        self.class.find_parent(@resource, @params[:id], @user, @params[:timezone])
+                      else
+                        find_record(get_resource(), @resource, @params[:id])
+                      end
       association = parent_record.send(@params[:association_name])
       @records = optimize_record_loading(association, @search_query_builder.perform(association))
       @base_records_for_batch = @records
