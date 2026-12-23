@@ -192,6 +192,14 @@ describe 'Related data follows the scope of the parent collection', type: :reque
       expect_not_found
     end
 
+    it 'answers 404 for a parent outside the scope when no association is named' do
+      expect_any_instance_of(Forest::IslandsController).not_to receive(:test)
+
+      run_action(out_of_scope, parent_association_name: nil)
+
+      expect_not_found
+    end
+
     it 'answers 404 for an empty list as the parent id' do
       run_action(in_scope, parent_collection_id: [])
 
@@ -232,12 +240,16 @@ describe 'Related data follows the scope of the parent collection', type: :reque
   end
 
   describe 'the timezone of the scope on the parent collection' do
-    before { allow(ForestLiana::ScopeManager).to receive(:apply_scopes_on_records).and_call_original }
+    let(:timezones) { [] }
 
-    after do
-      expect(ForestLiana::ScopeManager).to have_received(:apply_scopes_on_records)
-        .with(anything, anything, 'Island', 'Europe/Paris').at_least(:once)
+    before do
+      allow(ForestLiana::ScopeManager).to receive(:apply_scopes_on_records).and_wrap_original do |original, *args|
+        timezones << args[3] if args[2] == 'Island'
+        original.call(*args)
+      end
     end
+
+    after { expect(timezones.uniq).to eq(['Europe/Paris']) }
 
     it('is the one of a related list') do
       get "/forest/Island/#{in_scope.id}/relationships/trees", params: list_params, headers: headers
@@ -247,13 +259,30 @@ describe 'Related data follows the scope of the parent collection', type: :reque
 
     it('is the one of a dissociate') do
       delete "/forest/Island/#{in_scope.id}/relationships/trees",
-             params: select_all(in_scope, parent_collection_id: nil), headers: headers, as: :json
+             params: select_all(in_scope), headers: headers, as: :json
     end
 
     it('is the one of the query string when a dissociate names none') do
       delete "/forest/Island/#{in_scope.id}/relationships/trees?timezone=Europe/Paris",
-             params: select_all(in_scope, parent_collection_id: nil, all_records_subset_query: {}), headers: headers, as: :json
+             params: select_all(in_scope, all_records_subset_query: {}), headers: headers, as: :json
     end
+
+    it('is the one of the query string when a bulk delete names none') do
+      delete '/forest/Tree?timezone=Europe/Paris',
+             params: select_all(in_scope, all_records_subset_query: {}), headers: headers, as: :json
+    end
+  end
+
+  it 'reads the date filters of a select-all in the timezone of the query string' do
+    allow(ForestLiana::OperatorDateIntervalParser).to receive(:new).and_call_original
+    filters = { field: 'created_at', operator: 'today', value: nil }.to_json
+
+    delete '/forest/Tree?timezone=Europe/Paris',
+           params: select_all(in_scope, all_records_subset_query: { filters: filters }), headers: headers, as: :json
+
+    expect(response.status).to eq(204)
+    expect(ForestLiana::OperatorDateIntervalParser).to have_received(:new).with('Europe/Paris').at_least(:once)
+    expect(ForestLiana::OperatorDateIntervalParser).not_to have_received(:new).with(nil)
   end
 
   describe 'a scope that does not apply to related records' do

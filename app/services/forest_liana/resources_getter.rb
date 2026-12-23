@@ -28,6 +28,8 @@ module ForestLiana
       return attributes[:ids] if ids_listed?(attributes)
 
       attributes = merge_subset_query(attributes)
+      # On a select-all delete or dissociate, the timezone is in the query string only.
+      attributes[:timezone] ||= params[:timezone]
       resources_getter = initialize_resources_getter(attributes, user)
       ids = fetch_ids(resources_getter, limit: limit)
 
@@ -36,7 +38,7 @@ module ForestLiana
 
     # For a select-all whose ids are resolved later, or never, by the action's own code.
     def self.assert_parent_in_scope!(attributes, user)
-      return unless related_data?(attributes)
+      return unless attributes[:parent_collection_id] && attributes[:parent_collection_name]
 
       parent_model = SchemaUtils.find_model_from_collection_name(attributes[:parent_collection_name])
       # A collection backed by no model has no scope.
